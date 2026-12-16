@@ -509,8 +509,11 @@ export function AutoCarePOS() {
         }).catch(() => {});
       }
 
-      // Refresh products in cache so inventory counters decrement immediately
+      // Refresh products, orders, and vehicles in cache immediately
       void queryClient.invalidateQueries({ queryKey: ["products"] });
+      void queryClient.invalidateQueries({ queryKey: ["pos_orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["vehicles"] });
 
       if (isOnline()) {
         try {

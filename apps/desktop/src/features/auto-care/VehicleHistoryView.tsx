@@ -20,7 +20,15 @@ import {
   AlertCircle,
   Plus,
 } from 'lucide-react';
-import { vehicleRepo, posOrderRepo, backfillVehiclePhoneFromOrders, type POSOrder } from '@/lib/auto-care-db';
+import {
+  vehicleRepo,
+  posOrderRepo,
+  backfillVehiclePhoneFromOrders,
+  findLegacyInvoiceHistoryForVehicles,
+  normalizePlate,
+  normalizePhoneDigits,
+  type POSOrder,
+} from '@/lib/auto-care-db';
 import { getCurrentTenantId } from '@/lib/db';
 import type { Vehicle } from '@genx/types/domain/auto-care';
 
@@ -43,12 +51,22 @@ export default function VehicleHistoryView() {
         vehicleRepo.findAll(tenantId),
         posOrderRepo.findAll(tenantId),
       ]);
-      setVehicles(vList || []);
-      setAllOrders(oList || []);
+      const safeVehicles = vList || [];
+      const safeOrders = oList || [];
+
+      // Legacy fallback: include auto_care_invoices records missing from pos_orders
+      const legacyOrders = await findLegacyInvoiceHistoryForVehicles(
+        safeVehicles,
+        safeOrders,
+        tenantId
+      ).catch(() => []);
+
+      setVehicles(safeVehicles);
+      setAllOrders([...safeOrders, ...legacyOrders]);
 
       // If no vehicle selected yet, select the first vehicle with orders or first vehicle
-      if (!selectedPlate && vList && vList.length > 0) {
-        setSelectedPlate(vList[0].licensePlate);
+      if (!selectedPlate && safeVehicles.length > 0) {
+        setSelectedPlate(safeVehicles[0].licensePlate);
       }
     } catch (err) {
       console.error('Failed to load vehicle history:', err);
@@ -59,51 +77,83 @@ export default function VehicleHistoryView() {
 
   useEffect(() => {
     void loadData();
+    const onRefresh = () => void loadData();
+    window.addEventListener('genx:pos-orders-updated', onRefresh);
+    window.addEventListener('genx:vehicles-updated', onRefresh);
+    return () => {
+      window.removeEventListener('genx:pos-orders-updated', onRefresh);
+      window.removeEventListener('genx:vehicles-updated', onRefresh);
+    };
   }, [tenantId]);
 
   // Normalize registration plate / search
   const cleanSearch = search.trim().toUpperCase();
+  const normSearch = normalizePlate(cleanSearch);
 
-  // Filtered vehicles list for search/sidebar (searches Plate, Customer Name, Phone, Make, Model)
+  // Filtered vehicles list for search/sidebar (searches Plate, normalized Plate, Customer Name, Phone, Make, Model)
   const filteredVehicles = useMemo(() => {
     if (!cleanSearch) return vehicles;
     return vehicles.filter(
       (v) =>
         v.licensePlate.toUpperCase().includes(cleanSearch) ||
+        (normSearch && normalizePlate(v.licensePlate).includes(normSearch)) ||
         (v.customerName && v.customerName.toUpperCase().includes(cleanSearch)) ||
         (v.phone && v.phone.toUpperCase().includes(cleanSearch)) ||
         ((v as any).customerPhone && String((v as any).customerPhone).toUpperCase().includes(cleanSearch)) ||
         v.make.toUpperCase().includes(cleanSearch) ||
         v.model.toUpperCase().includes(cleanSearch)
     );
-  }, [vehicles, cleanSearch]);
+  }, [vehicles, cleanSearch, normSearch]);
 
-  // Selected vehicle object
+  // Selected vehicle object (matches exact or normalized plate)
   const selectedVehicle = useMemo(() => {
     if (!selectedPlate) return null;
     const clean = selectedPlate.trim().toUpperCase();
-    return vehicles.find((v) => v.licensePlate.trim().toUpperCase() === clean) || null;
+    const targetNorm = normalizePlate(clean);
+    return (
+      vehicles.find((v) => v.licensePlate.trim().toUpperCase() === clean) ||
+      vehicles.find((v) => targetNorm && normalizePlate(v.licensePlate) === targetNorm) ||
+      null
+    );
   }, [vehicles, selectedPlate]);
+
+  // Helper to check if an order belongs to a vehicle
+  const orderMatchesVehicle = (o: POSOrder, v: Vehicle | null, plateFallback: string): boolean => {
+    const targetNorm = normalizePlate(v?.licensePlate || plateFallback);
+    if (v?.id && !v.id.startsWith('v-') && o.vehicleId && o.vehicleId === v.id) {
+      return true;
+    }
+    const oPlateNorm = normalizePlate(o.vehiclePlateNumber);
+    if (oPlateNorm && targetNorm && oPlateNorm === targetNorm) {
+      return true;
+    }
+    if (o.notes) {
+      try {
+        const parsed = JSON.parse(o.notes);
+        const nNorm = normalizePlate(parsed?.vehicle?.plateNumber || parsed?.vehicle?.regNo);
+        if (nNorm && targetNorm && nNorm === targetNorm) return true;
+      } catch {}
+    }
+    // Secondary match by phone + customer name only when order has no plate recorded
+    if (!oPlateNorm && v) {
+      const vPhone = normalizePhoneDigits(v.phone || (v as any).customerPhone);
+      const oPhone = normalizePhoneDigits(o.customerPhone || o.phone);
+      if (vPhone && oPhone && vPhone === oPhone) {
+        const vName = String(v.customerName || '').trim().toLowerCase();
+        const oName = String(o.customerName || '').trim().toLowerCase();
+        if (!vName || !oName || vName === oName) return true;
+      }
+    }
+    return false;
+  };
 
   // History orders for selected vehicle
   const vehicleOrders = useMemo(() => {
     if (!selectedPlate) return [];
-    const clean = selectedPlate.trim().toUpperCase();
-
     return allOrders
-      .filter((o) => {
-        if (o.vehiclePlateNumber && o.vehiclePlateNumber.trim().toUpperCase() === clean) return true;
-        if (o.notes) {
-          try {
-            const parsed = JSON.parse(o.notes);
-            if (parsed?.vehicle?.plateNumber && String(parsed.vehicle.plateNumber).trim().toUpperCase() === clean) return true;
-            if (parsed?.vehicle?.regNo && String(parsed.vehicle.regNo).trim().toUpperCase() === clean) return true;
-          } catch {}
-        }
-        return false;
-      })
-      .sort((a, b) => b.createdAt - a.createdAt);
-  }, [allOrders, selectedPlate]);
+      .filter((o) => orderMatchesVehicle(o, selectedVehicle, selectedPlate))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [allOrders, selectedPlate, selectedVehicle]);
 
   // Aggregated stats for selected vehicle
   const stats = useMemo(() => {
@@ -206,11 +256,9 @@ export default function VehicleHistoryView() {
               ) : (
                 filteredVehicles.map((v) => {
                   const isSelected =
-                    selectedPlate?.trim().toUpperCase() === v.licensePlate.trim().toUpperCase();
-                  const ordersCount = allOrders.filter(
-                    (o) =>
-                      o.vehiclePlateNumber?.trim().toUpperCase() ===
-                      v.licensePlate.trim().toUpperCase()
+                    normalizePlate(selectedPlate) === normalizePlate(v.licensePlate);
+                  const ordersCount = allOrders.filter((o) =>
+                    orderMatchesVehicle(o, v, v.licensePlate)
                   ).length;
 
                   return (

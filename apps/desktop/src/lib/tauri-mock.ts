@@ -323,21 +323,18 @@ export function setupTauriBrowserMock(): void {
         // ── pos_orders INSERT ──────────────────────────────────────────────
         if (query.startsWith('INSERT INTO pos_orders')) {
           const pos_orders = getStorage<any[]>('pos_orders', []);
-          let rec: any;
-          if (query.includes('vehicle_plate_number')) {
-            const [
-              id, tenant_id, order_number, status, customer_name, customer_id,
-              vehicle_plate_number, vehicle_make_model, vehicle_mileage,
-              payment_method, subtotal, tax, total, paid_amount, items, notes,
-              created_at, updated_at
-            ] = values;
-            rec = {
-              id, tenant_id, order_number, status, customer_name, customer_id,
-              vehicle_plate_number, vehicle_make_model, vehicle_mileage,
-              payment_method, subtotal, tax, total, paid_amount,
-              items: typeof items === 'string' ? items : JSON.stringify(items),
-              notes, created_at, updated_at,
-            };
+          const colMatch = query.match(/INSERT\s+INTO\s+pos_orders\s*\(([^)]+)\)/i);
+          let rec: any = {};
+          if (colMatch) {
+            const cols = colMatch[1].split(',').map((c) => c.trim());
+            cols.forEach((col, i) => {
+              if (col === 'items') {
+                const v = values[i];
+                rec[col] = typeof v === 'string' ? v : JSON.stringify(Array.isArray(v) ? v : []);
+              } else {
+                rec[col] = values[i] ?? null;
+              }
+            });
           } else {
             const [
               id, tenant_id, order_number, status, customer_name, customer_id,
@@ -351,28 +348,51 @@ export function setupTauriBrowserMock(): void {
               notes, created_at, updated_at,
             };
           }
-          pos_orders.push(rec);
+          const existingIdx = pos_orders.findIndex((o) => o.id === rec.id);
+          if (existingIdx >= 0) {
+            pos_orders[existingIdx] = { ...pos_orders[existingIdx], ...rec };
+          } else {
+            pos_orders.push(rec);
+          }
           setStorage('pos_orders', pos_orders);
           return [1, 1];
         }
 
-        // ── pos_orders UPDATE (PAID / CANCELLED) ──────────────────────────
-        if (query.startsWith('UPDATE pos_orders SET status=')) {
+        // ── pos_orders UPDATE (PAID / CANCELLED / order_number) ───────────
+        if (query.startsWith('UPDATE pos_orders SET')) {
           const pos_orders = getStorage<any[]>('pos_orders', []);
+          if (query.includes('SET order_number = ?')) {
+            const [order_number, id, tenant_id] = values;
+            const idx = pos_orders.findIndex((o) => o.id === id && (!tenant_id || o.tenant_id === tenant_id));
+            if (idx >= 0) {
+              pos_orders[idx] = { ...pos_orders[idx], order_number };
+              setStorage('pos_orders', pos_orders);
+            }
+            return [1, 1];
+          }
           if (query.includes('payment_method=?')) {
-            const [
-              payment_method, paid_amount, subtotal, tax, total,
-              items, customer_name, customer_id, updated_at, id, tenant_id
-            ] = values;
+            const setMatch = query.match(/SET\s+([\s\S]+?)\s+WHERE\s+/i);
+            const id = values[values.length - 2];
+            const tenant_id = values[values.length - 1];
             const idx = pos_orders.findIndex((o) => o.id === id && o.tenant_id === tenant_id);
             if (idx >= 0) {
-              pos_orders[idx] = {
-                ...pos_orders[idx],
-                status: 'PAID', payment_method, paid_amount,
-                subtotal, tax, total,
-                items: typeof items === 'string' ? items : JSON.stringify(items),
-                customer_name, customer_id, updated_at,
-              };
+              if (setMatch) {
+                const assignments = setMatch[1].split(',').map((s) => s.trim());
+                let valIdx = 0;
+                const patch: Record<string, any> = {};
+                for (const assign of assignments) {
+                  const [col, rhs] = assign.split('=').map((s) => s.trim());
+                  if (rhs === '?') {
+                    const v = values[valIdx++];
+                    patch[col] = col === 'items' && typeof v !== 'string' ? JSON.stringify(v) : v;
+                  } else if (rhs) {
+                    patch[col] = rhs.replace(/^'|'$/g, '');
+                  }
+                }
+                pos_orders[idx] = { ...pos_orders[idx], ...patch };
+              } else {
+                pos_orders[idx] = { ...pos_orders[idx], status: 'PAID' };
+              }
               setStorage('pos_orders', pos_orders);
             }
           } else {
@@ -428,31 +448,45 @@ export function setupTauriBrowserMock(): void {
         // ── vehicles INSERT / UPDATE ───────────────────────────────────────
         if (query.startsWith('INSERT INTO vehicles')) {
           const vehicles = getStorage<any[]>('vehicles', []);
-          const [
-            id, tenant_id, customer_id, customer_name, make, model, year, license_plate,
-            vin, color, mileage, notes, created_at, updated_at
-          ] = values;
-          const cleanPlate = String(license_plate || '').trim().toUpperCase();
+          const colMatch = query.match(/INSERT\s+INTO\s+vehicles\s*\(([^)]+)\)/i);
+          const rec: Record<string, any> = {};
+          if (colMatch) {
+            const cols = colMatch[1].split(',').map((c) => c.trim());
+            cols.forEach((col, i) => {
+              rec[col] = values[i] ?? null;
+            });
+          } else {
+            const [
+              id, tenant_id, customer_id, customer_name, make, model, year, license_plate,
+              vin, color, mileage, notes, created_at, updated_at
+            ] = values;
+            Object.assign(rec, {
+              id, tenant_id, customer_id, customer_name, make, model, year, license_plate,
+              vin, color, mileage, notes, created_at, updated_at,
+            });
+          }
+          const cleanPlate = String(rec.license_plate || '').trim().toUpperCase();
           const existingIdx = vehicles.findIndex(
             (v) =>
-              (cleanPlate && String(v.license_plate || '').trim().toUpperCase() === cleanPlate && (!tenant_id || v.tenant_id === tenant_id)) ||
-              (id && v.id === id)
+              (cleanPlate && String(v.license_plate || '').trim().toUpperCase() === cleanPlate && (!rec.tenant_id || v.tenant_id === rec.tenant_id)) ||
+              (rec.id && v.id === rec.id)
           );
           const item = {
-            id: id || crypto.randomUUID(),
-            tenant_id,
-            customer_id: customer_id || null,
-            customer_name: customer_name || null,
-            make: make || '',
-            model: model || '',
-            year: Number(year) || 2024,
-            license_plate: license_plate || '',
-            vin: vin || null,
-            color: color || null,
-            mileage: mileage ? Number(mileage) : null,
-            notes: notes || null,
-            created_at: created_at || Date.now(),
-            updated_at: updated_at || Date.now(),
+            id: rec.id || crypto.randomUUID(),
+            tenant_id: rec.tenant_id,
+            customer_id: rec.customer_id || null,
+            customer_name: rec.customer_name || null,
+            make: rec.make || '',
+            model: rec.model || '',
+            year: Number(rec.year) || 2024,
+            license_plate: rec.license_plate || '',
+            vin: rec.vin || null,
+            color: rec.color || null,
+            mileage: rec.mileage != null && rec.mileage !== '' ? Number(rec.mileage) : null,
+            phone: rec.phone || null,
+            notes: rec.notes || null,
+            created_at: Number(rec.created_at) || Date.now(),
+            updated_at: Number(rec.updated_at) || Date.now(),
           };
           if (existingIdx >= 0) {
             vehicles[existingIdx] = {
@@ -476,7 +510,41 @@ export function setupTauriBrowserMock(): void {
           const tenant_id = values[values.length - 1];
           const idx = vehicles.findIndex((v) => v.id === id && (!tenant_id || v.tenant_id === tenant_id));
           if (idx >= 0) {
-            vehicles[idx] = { ...vehicles[idx], updated_at: Date.now() };
+            const setMatch = query.match(/SET\s+([\s\S]+?)\s+WHERE\s+/i);
+            const patch: Record<string, any> = { updated_at: Date.now() };
+            if (setMatch) {
+              // Note: COALESCE(?, col) also contains one comma inside COALESCE, so split at depth 0
+              const cols: string[] = [];
+              let depth = 0;
+              let cur = '';
+              for (const ch of setMatch[1]) {
+                if (ch === '(') depth++;
+                else if (ch === ')') depth--;
+                if (ch === ',' && depth === 0) {
+                  cols.push(cur.trim());
+                  cur = '';
+                } else {
+                  cur += ch;
+                }
+              }
+              if (cur.trim()) cols.push(cur.trim());
+              let valIdx = 0;
+              for (const assign of cols) {
+                const eqIdx = assign.indexOf('=');
+                if (eqIdx === -1) continue;
+                const col = assign.slice(0, eqIdx).trim();
+                const rhs = assign.slice(eqIdx + 1).trim();
+                if (rhs.includes('?')) {
+                  const v = values[valIdx++];
+                  if (rhs.toUpperCase().startsWith('COALESCE(')) {
+                    if (v !== null && v !== undefined) patch[col] = v;
+                  } else {
+                    patch[col] = v;
+                  }
+                }
+              }
+            }
+            vehicles[idx] = { ...vehicles[idx], ...patch };
             setStorage('vehicles', vehicles);
           }
           return [1, 1];
@@ -816,7 +884,35 @@ export function setupTauriBrowserMock(): void {
 
         // ── pos_orders SELECT ──────────────────────────────────────────────
         if (query.includes('FROM pos_orders')) {
-          const pos_orders = getStorage<any[]>('pos_orders', []);
+          // Self-heal any previously shifted rows caused by earlier 18-col destructuring
+          const healShiftedRow = (o: any) => {
+            if (!o || typeof o !== 'object') return o;
+            const itemsRaw = o.items;
+            const notesRaw = o.notes;
+            const looksShifted =
+              (typeof itemsRaw === 'number' ||
+                (typeof itemsRaw === 'string' && /^\d+(\.\d+)?$/.test(itemsRaw.trim()))) &&
+              typeof notesRaw === 'string' &&
+              notesRaw.trim().startsWith('[');
+            if (!looksShifted) return o;
+            return {
+              ...o,
+              customer_phone: o.vehicle_plate_number ?? null,
+              vehicle_plate_number: o.vehicle_make_model ?? null,
+              vehicle_make_model: o.vehicle_mileage ?? null,
+              vehicle_mileage: o.payment_method ?? null,
+              payment_method: typeof o.subtotal === 'string' ? o.subtotal : 'cash',
+              subtotal: Number(o.tax) || 0,
+              tax: Number(o.total) || 0,
+              total: Number(o.paid_amount) || Number(itemsRaw) || 0,
+              paid_amount: Number(itemsRaw) || Number(o.paid_amount) || 0,
+              items: notesRaw,
+              notes: o.created_at && typeof o.created_at === 'string' ? o.created_at : null,
+              created_at: Number(o.updated_at) || Date.now(),
+              updated_at: Number(o.updated_at) || Date.now(),
+            };
+          };
+          const pos_orders = getStorage<any[]>('pos_orders', []).map(healShiftedRow);
 
           if (query.includes('COALESCE(MAX(order_number)')) {
             const tenantId = values[0];

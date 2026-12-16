@@ -21,7 +21,27 @@ import { BrowserRouter } from 'react-router-dom';
 import App from '@/App';
 import '@/index.css';
 
-// Deployment trigger v0.2.2: Live Supabase Pharmacy POS, atomic multi-module sync, and light theme
+// Deployment trigger v0.2.3: Vehicle history legacy fallback, multi-device order sync, and crash recovery
+const APP_BUILD_VERSION = '2026.12.16-v0.2.3';
+
+// Version check & outdated localStorage cache cleanup (safe: never touches auth or local SQL data)
+if (typeof window !== 'undefined') {
+  try {
+    const prevVer = localStorage.getItem('genx:app_build_version');
+    if (prevVer && prevVer !== APP_BUILD_VERSION) {
+      // Clear only derived view caches so old PCs get fresh server data cleanly
+      const keysToClear: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('genx:pos_orders_cache:') || k.startsWith('genx:vehicles_cache:'))) {
+          keysToClear.push(k);
+        }
+      }
+      keysToClear.forEach((k) => localStorage.removeItem(k));
+    }
+    localStorage.setItem('genx:app_build_version', APP_BUILD_VERSION);
+  } catch {}
+}
 
 // Tauri browser mock — lets SQLite repos fall back to localStorage in browser
 import { setupTauriBrowserMock } from '@/lib/tauri-mock';
@@ -35,13 +55,33 @@ setupTauriBrowserMock();
 // Setup PWA install banner listener
 setupPwaInstall();
 
-// Register Service Worker for offline PWA capabilities
+// Register Service Worker for offline PWA capabilities + detect outdated JS bundle
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')
       .then((reg) => {
         console.log('[PWA] ServiceWorker registered with scope:', reg.scope);
+        void reg.update().catch(() => {});
+        reg.addEventListener('updatefound', () => {
+          const newWorker = reg.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', () => {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              // Show non-intrusive hard-refresh prompt banner when a newer bundle is ready
+              if (document.getElementById('genx-update-banner')) return;
+              const banner = document.createElement('div');
+              banner.id = 'genx-update-banner';
+              banner.style.cssText =
+                'position:fixed;bottom:16px;right:16px;z-index:99999;background:#0f172a;color:#fff;padding:10px 14px;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.25);display:flex;align-items:center;gap:10px;font-family:system-ui,sans-serif;font-size:12px;';
+              banner.innerHTML =
+                '<span>New app version available</span><button type="button" style="background:#0d9488;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-weight:600;cursor:pointer;">Refresh</button>';
+              const btn = banner.querySelector('button');
+              btn?.addEventListener('click', () => window.location.reload());
+              document.body.appendChild(banner);
+            }
+          });
+        });
       })
       .catch((error) => {
         console.warn('[PWA] ServiceWorker registration error:', error);

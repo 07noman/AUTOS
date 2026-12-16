@@ -25,6 +25,7 @@ import { POSOrdersPage } from './features/auto-care/POSOrdersPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { ReceiptBrandingPage } from './features/settings/ReceiptBrandingPage';
 import { useAuth } from './hooks/useAuth';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useRealtimeSync } from './hooks/useProducts';
 import { initializeDatabase } from './lib/db';
 import { initializeAutoCareSchema } from './lib/auto-care-db';
@@ -110,7 +111,8 @@ function App() {
   const isAutoCare = selectedModule === 'auto_care' || selectedModule === 'auto-parts';
 
   return (
-    <Routes>
+    <ErrorBoundary moduleName="GENX Cloud POS">
+      <Routes>
       {/* Route to switch / choose business type */}
       <Route path="/select-module" element={<ModuleSelector />} />
       <Route path="/login" element={<LoginPage />} />
@@ -326,6 +328,7 @@ function App() {
       {/* Catch-all fallback */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </ErrorBoundary>
   );
 }
 

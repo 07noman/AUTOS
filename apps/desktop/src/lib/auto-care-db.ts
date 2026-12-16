@@ -148,6 +148,47 @@ export async function initializeAutoCareSchema(): Promise<void> {
   );
 }
 
+// ─── Normalization & Sanitization Helpers ──────────────────────────────────────
+
+export function normalizePlate(plate: unknown): string {
+  return String(plate || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s\-_./]+/g, '')
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+export function normalizePhoneDigits(phone: unknown): string {
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  if (digits.length < 7) return '';
+  return digits.slice(-10);
+}
+
+export function looksLikePhoneNumber(val: unknown): boolean {
+  const s = String(val || '').trim();
+  if (!s) return false;
+  return /^0\d{2,3}[-\s]?\d{6,8}$/.test(s) || /^\+?\d{10,13}$/.test(s.replace(/[\s-]/g, ''));
+}
+
+export function isShadowPhoneVehicle(v: { licensePlate?: string; make?: string; model?: string }): boolean {
+  return (
+    String(v.model || '').trim() === 'Vehicle' &&
+    looksLikePhoneNumber(v.licensePlate) &&
+    normalizePlate(v.make).length >= 3
+  );
+}
+
+function parseJsonSafe(raw: unknown): any {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 // ─── Mappers ─────────────────────────────────────────────────────────────────
 
 function mapJob(r: any): ServiceJob {
@@ -281,6 +322,7 @@ export interface POSOrder {
   customerPhone?: string;
   phone?: string;
   customerId?: string;
+  vehicleId?: string;
   vehiclePlateNumber?: string;
   vehicleMakeModel?: string;
   vehicleMileage?: string | number;
@@ -295,49 +337,120 @@ export interface POSOrder {
   updatedAt: number;
 }
 
+export function sanitizePOSOrder(o: any): POSOrder {
+  const rawStatus = String(o?.status || 'ONGOING').toUpperCase();
+  const status: POSOrder['status'] =
+    rawStatus === 'COMPLETED' || rawStatus === 'PAID'
+      ? 'PAID'
+      : rawStatus === 'CANCELLED'
+      ? 'CANCELLED'
+      : 'ONGOING';
+
+  const rawItems = Array.isArray(o?.items) ? o.items : [];
+  const items: POSOrderItem[] = rawItems
+    .filter((it: any) => it && typeof it === 'object')
+    .map((it: any, idx: number) => ({
+      id: it.id ?? idx,
+      name: String(it.name || 'Item'),
+      price: Number.isFinite(Number(it.price ?? it.unitPrice)) ? Number(it.price ?? it.unitPrice) : 0,
+      quantity: Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0 ? Number(it.quantity) : 1,
+      type: it.type === 'service' ? 'service' : 'product',
+      category: it.category,
+      trackInventory: it.trackInventory,
+    }));
+
+  const subtotal = Number.isFinite(Number(o?.subtotal)) ? Number(o.subtotal) : 0;
+  const tax = Number.isFinite(Number(o?.tax)) ? Number(o.tax) : 0;
+  const total = Number.isFinite(Number(o?.total)) ? Number(o.total) : 0;
+  const createdAtRaw = Number(o?.createdAt);
+  const updatedAtRaw = Number(o?.updatedAt);
+  const createdAt = Number.isFinite(createdAtRaw) && createdAtRaw > 0 ? createdAtRaw : Date.now();
+  const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? updatedAtRaw : createdAt;
+
+  return {
+    id: String(o?.id || ''),
+    tenantId: String(o?.tenantId || ''),
+    orderNumber: Number.isFinite(Number(o?.orderNumber)) && Number(o.orderNumber) > 0 ? Number(o.orderNumber) : 1,
+    status,
+    customerName: o?.customerName ? String(o.customerName) : undefined,
+    customerPhone: o?.customerPhone ? String(o.customerPhone) : undefined,
+    phone: o?.phone ? String(o.phone) : o?.customerPhone ? String(o.customerPhone) : undefined,
+    customerId: o?.customerId ? String(o.customerId) : undefined,
+    vehicleId: o?.vehicleId ? String(o.vehicleId) : undefined,
+    vehiclePlateNumber: o?.vehiclePlateNumber ? String(o.vehiclePlateNumber) : undefined,
+    vehicleMakeModel: o?.vehicleMakeModel ? String(o.vehicleMakeModel) : undefined,
+    vehicleMileage: o?.vehicleMileage,
+    paymentMethod: o?.paymentMethod ? String(o.paymentMethod) : undefined,
+    subtotal,
+    tax,
+    total,
+    paidAmount:
+      o?.paidAmount != null && Number.isFinite(Number(o.paidAmount))
+        ? Number(o.paidAmount)
+        : status === 'PAID'
+        ? total
+        : undefined,
+    items,
+    notes: typeof o?.notes === 'string' ? o.notes : undefined,
+    createdAt,
+    updatedAt,
+  };
+}
+
 function mapPOSOrder(r: any): POSOrder {
   let items: POSOrderItem[] = [];
   try {
-    items = typeof r.items === 'string' ? JSON.parse(r.items || '[]') : (r.items || []);
+    const parsedItems = typeof r.items === 'string' ? JSON.parse(r.items || '[]') : r.items;
+    items = Array.isArray(parsedItems) ? parsedItems : [];
   } catch {
     items = [];
   }
 
-  // Fallback: If items is empty or vehicle info is stored in notes JSON
-  let notesStr = r.notes ?? undefined;
-  let vehicleFromNotes: any = null;
+  // Fallback: If items is empty or vehicle info is stored in notes / vehicle_info JSON
+  let notesStr = typeof r.notes === 'string' ? r.notes : undefined;
+  const vehicleInfoObj = parseJsonSafe(r.vehicle_info ?? r.vehicleInfo);
+  let vehicleFromNotes: any = vehicleInfoObj || null;
   let phoneFromNotes: string | undefined = undefined;
   if (r.notes) {
-    try {
-      const parsedNotes = JSON.parse(r.notes);
-      if (Array.isArray(parsedNotes?.items) && (!items || items.length === 0)) {
+    const parsedNotes = parseJsonSafe(r.notes);
+    if (Array.isArray(parsedNotes)) {
+      // Recover if a shifted mock row placed the items array into notes
+      if (items.length === 0) items = parsedNotes;
+      notesStr = undefined;
+    } else if (parsedNotes && typeof parsedNotes === 'object') {
+      if (Array.isArray(parsedNotes.items) && items.length === 0) {
         items = parsedNotes.items;
       }
-      if (parsedNotes?.vehicle) {
+      if (parsedNotes.vehicle) {
         vehicleFromNotes = parsedNotes.vehicle;
       }
-      if (parsedNotes?.customerPhone || parsedNotes?.phone || parsedNotes?.vehicle?.phone) {
+      if (parsedNotes.customerPhone || parsedNotes.phone || parsedNotes.vehicle?.phone) {
         phoneFromNotes = parsedNotes.customerPhone || parsedNotes.phone || parsedNotes.vehicle?.phone;
       }
-      if (parsedNotes?.notes !== undefined) {
+      if (parsedNotes.notes !== undefined) {
         notesStr = parsedNotes.notes || undefined;
       }
-    } catch {
-      // notes is plain text, keep as is
     }
   }
 
   // Normalize status so COMPLETED, completed, PAID, and paid are all treated uniformly
   const rawStatus = String(r.status || 'ONGOING').toUpperCase();
   const normalizedStatus: POSOrder['status'] =
-    (rawStatus === 'COMPLETED' || rawStatus === 'PAID')
+    rawStatus === 'COMPLETED' || rawStatus === 'PAID'
       ? 'PAID'
-      : (rawStatus === 'CANCELLED' ? 'CANCELLED' : 'ONGOING');
+      : rawStatus === 'CANCELLED'
+      ? 'CANCELLED'
+      : 'ONGOING';
 
-  const total = Number(r.total || 0);
-  const paidAmount = (r.paid_amount != null || r.paidAmount != null)
-    ? Number(r.paid_amount ?? r.paidAmount)
-    : (normalizedStatus === 'PAID' ? total : undefined);
+  const rawTotal = Number(r.total ?? 0);
+  const total = Number.isFinite(rawTotal) ? rawTotal : 0;
+  const paidRaw = r.paid_amount ?? r.paidAmount;
+  const paidAmount =
+    paidRaw != null && Number.isFinite(Number(paidRaw))
+      ? Number(paidRaw)
+      : normalizedStatus === 'PAID'
+      ? total
+      : undefined;
 
   const vehiclePlateNumber =
     r.vehicle_plate_number ??
@@ -350,7 +463,9 @@ function mapPOSOrder(r: any): POSOrder {
     r.vehicle_make_model ??
     r.vehicleMakeModel ??
     vehicleFromNotes?.makeModel ??
-    (vehicleFromNotes ? `${vehicleFromNotes.make || ''} ${vehicleFromNotes.model || ''}`.trim() : undefined) ??
+    (vehicleFromNotes && (vehicleFromNotes.make || vehicleFromNotes.model)
+      ? `${vehicleFromNotes.make || ''} ${vehicleFromNotes.model || ''}`.trim()
+      : undefined) ??
     undefined;
 
   const vehicleMileage =
@@ -369,7 +484,7 @@ function mapPOSOrder(r: any): POSOrder {
     undefined;
   const customerPhone = customerPhoneRaw ? String(customerPhoneRaw).trim() : undefined;
 
-  return {
+  return sanitizePOSOrder({
     id: String(r.id),
     tenantId: String(r.tenant_id ?? r.tenantId),
     orderNumber: Number(r.order_number ?? r.orderNumber) || 1,
@@ -378,6 +493,7 @@ function mapPOSOrder(r: any): POSOrder {
     customerPhone,
     phone: customerPhone,
     customerId: r.customer_id ?? r.customerId ?? undefined,
+    vehicleId: r.vehicle_id ?? r.vehicleId ?? undefined,
     vehiclePlateNumber,
     vehicleMakeModel,
     vehicleMileage,
@@ -390,7 +506,7 @@ function mapPOSOrder(r: any): POSOrder {
     notes: notesStr,
     createdAt: Number(r.created_at ?? r.createdAt ?? Date.now()),
     updatedAt: Number(r.updated_at ?? r.updatedAt ?? Date.now()),
-  };
+  });
 }
 
 /**
@@ -465,6 +581,42 @@ function deduplicateAndSequenceOrderNumbers(orders: POSOrder[], tenantId: string
   return chronological.sort((a, b) => b.createdAt - a.createdAt);
 }
 
+function notifyPosOrdersUpdated(tenantId: string, order?: POSOrder) {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('genx:pos-orders-updated', { detail: { tenantId, order } }));
+    }
+  } catch {}
+}
+
+async function fetchAllFromSupabase(
+  table: string,
+  tenantId: string,
+  orderByCol = 'created_at',
+  ascending = false,
+  selectCols = '*'
+): Promise<{ data: any[] | null; error: any }> {
+  const all: any[] = [];
+  let offset = 0;
+  const pageSize = 1000;
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(selectCols)
+      .eq('tenant_id', tenantId)
+      .order(orderByCol, { ascending })
+      .range(offset, offset + pageSize - 1);
+    if (error) {
+      return { data: all.length > 0 ? all : null, error };
+    }
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < pageSize) break;
+    offset += pageSize;
+  }
+  return { data: all, error: null };
+}
+
 export const posOrderRepo = {
   /** Get next sequential order number for tenant */
   async nextOrderNumber(tenantId = getCurrentTenantId()): Promise<number> {
@@ -503,14 +655,10 @@ export const posOrderRepo = {
       }
     } catch {}
 
-    // 3. From Supabase (fetch all order_numbers for tenant to avoid string sorting bug)
+    // 3. From Supabase (paginated fetch so >1000 orders never undercount)
     if (isSupabaseConfigured()) {
       try {
-        const { data } = await supabase
-          .from('pos_orders')
-          .select('order_number')
-          .eq('tenant_id', tenantId);
-
+        const { data } = await fetchAllFromSupabase('pos_orders', tenantId, 'created_at', false, 'order_number');
         if (data && data.length > 0) {
           for (const r of data) {
             const n = Number(r.order_number) || 0;
@@ -544,7 +692,7 @@ export const posOrderRepo = {
             for (const o of parsed) {
               if (o && o.id && o.tenantId === tenantId && !seen.has(String(o.id))) {
                 seen.add(String(o.id));
-                results.push(o);
+                results.push(sanitizePOSOrder(o));
               }
             }
           }
@@ -583,7 +731,7 @@ export const posOrderRepo = {
               seen.add(id);
               const rawNum = Number(item.orderNumber ?? item.order_number);
               const orderNumber = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : 0;
-              results.push({
+              results.push(sanitizePOSOrder({
                 id,
                 tenantId,
                 orderNumber,
@@ -594,11 +742,11 @@ export const posOrderRepo = {
                 tax: Number(item.tax || 0),
                 total: Number(item.total || 0),
                 paidAmount: Number(item.paidAmount ?? item.total ?? 0),
-                items: item.items || [],
+                items: Array.isArray(item.items) ? item.items : [],
                 notes: item.notes || undefined,
                 createdAt: item.completedAt ? new Date(item.completedAt).getTime() : Date.now(),
                 updatedAt: item.completedAt ? new Date(item.completedAt).getTime() : Date.now(),
-              });
+              }));
             }
           }
         }
@@ -611,41 +759,41 @@ export const posOrderRepo = {
 
   /**
    * Find all POS orders for tenant.
-   * Local first -> Parallel cloud queries with timeout -> Combined deduplicated output.
+   * Server-authoritative when Supabase is reachable (overwrites stale local rows with same ID)
+   * while preserving offline-only local orders that haven't reached Supabase yet.
    * Enforces 100% strict multi-tenant isolation.
    */
   async findAll(tenantId = getCurrentTenantId()): Promise<POSOrder[]> {
     if (!tenantId) return [];
     const local = await this.findLocal(tenantId);
-    const results: POSOrder[] = local.filter((o) => o.tenantId === tenantId);
-    const seen = new Set<string>(results.map((o) => o.id));
+    const mergedById = new Map<string, POSOrder>();
+    for (const o of local) {
+      if (o.tenantId === tenantId) {
+        mergedById.set(o.id, sanitizePOSOrder(o));
+      }
+    }
 
     if (isSupabaseConfigured()) {
       try {
         const timeoutPromise = new Promise<void>((_, reject) =>
-          setTimeout(() => reject(new Error('Supabase timeout')), 2200)
+          setTimeout(() => reject(new Error('Supabase timeout')), 8000)
         );
 
-        // Fetch only POS orders from Supabase matching the current tenantId
-        const fetchPromise = Promise.allSettled([
-          supabase
-            .from('pos_orders')
-            .select('*')
-            .eq('tenant_id', tenantId)
-            .order('created_at', { ascending: false })
-        ]).then(([posRes]) => {
-          if (posRes.status === 'fulfilled' && !posRes.value.error && posRes.value.data) {
-            for (const po of posRes.value.data) {
-              if (String(po.tenant_id) === tenantId) {
-                const mapped = mapPOSOrder(po);
-                if (mapped.tenantId === tenantId && !seen.has(mapped.id)) {
-                  seen.add(mapped.id);
-                  results.push(mapped);
+        const fetchPromise = fetchAllFromSupabase('pos_orders', tenantId, 'created_at', false).then(
+          ({ data, error }) => {
+            if (!error && Array.isArray(data)) {
+              for (const po of data) {
+                if (String(po.tenant_id) === tenantId) {
+                  const mapped = mapPOSOrder(po);
+                  if (mapped.tenantId === tenantId) {
+                    // Server is authoritative for any synced ID (fixes stale status/shifted amounts)
+                    mergedById.set(mapped.id, mapped);
+                  }
                 }
               }
             }
           }
-        });
+        );
 
         await Promise.race([fetchPromise, timeoutPromise]);
       } catch (err) {
@@ -653,13 +801,13 @@ export const posOrderRepo = {
       }
     }
 
-    const filtered = results.filter((o) => o.tenantId === tenantId);
+    const filtered = Array.from(mergedById.values()).filter((o) => o.tenantId === tenantId);
     const sorted = filtered.sort((a, b) => b.createdAt - a.createdAt);
     const normalized = deduplicateAndSequenceOrderNumbers(sorted, tenantId);
 
     try {
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`genx:pos_orders_cache:${tenantId}`, JSON.stringify(normalized.slice(0, 150)));
+        localStorage.setItem(`genx:pos_orders_cache:${tenantId}`, JSON.stringify(normalized.slice(0, 300)));
       }
     } catch {}
 
@@ -811,11 +959,12 @@ export const posOrderRepo = {
         const cacheKey = `genx:pos_orders_cache:${tenantId}`;
         const raw = localStorage.getItem(cacheKey);
         const prev: POSOrder[] = raw ? JSON.parse(raw) : [];
-        const next = [order, ...prev.filter((o) => o.id !== order.id)];
-        localStorage.setItem(cacheKey, JSON.stringify(next.slice(0, 150)));
+        const next = [sanitizePOSOrder(order), ...prev.filter((o) => o && o.id !== order.id)];
+        localStorage.setItem(cacheKey, JSON.stringify(next.slice(0, 300)));
       }
     } catch {}
 
+    notifyPosOrdersUpdated(tenantId, order);
     return order;
   },
 
@@ -855,66 +1004,110 @@ export const posOrderRepo = {
       orderNumber = await this.nextOrderNumber(tenantId);
     }
 
-    // 1. Direct Supabase Cloud Persistence
+    // 1. Direct Supabase Cloud Persistence (with collision retry for multi-device order_number races)
     if (isSupabaseConfigured()) {
       try {
-        // Attempt full schema upsert into pos_orders
-        const fullPayload: Record<string, any> = {
+        let resolvedVehicleId: string | null = null;
+        if (input.vehiclePlateNumber) {
+          try {
+            const matchedVeh = await vehicleRepo.findByPlate(input.vehiclePlateNumber, tenantId);
+            if (matchedVeh?.id && !matchedVeh.id.startsWith('v-')) {
+              resolvedVehicleId = matchedVeh.id;
+            }
+          } catch {}
+        }
+
+        const buildSafePayload = (num: number) => ({
           id: orderId,
           tenant_id: tenantId,
-          order_number: orderNumber,
+          order_number: String(num),
           status: 'PAID',
           customer_name: input.customerName || null,
           customer_id: input.customerId || null,
           customer_phone: phoneVal || null,
-          vehicle_plate_number: input.vehiclePlateNumber || null,
-          vehicle_make_model: input.vehicleMakeModel || null,
-          vehicle_mileage: input.vehicleMileage != null ? String(input.vehicleMileage) : null,
-          payment_method: input.paymentMethod,
-          subtotal: input.subtotal,
-          tax: input.tax,
-          total: input.total,
-          paid_amount: input.paidAmount,
-          items: JSON.stringify(input.items),
-          notes: input.notes || null,
-          created_at: now,
-          updated_at: now,
-        };
-
-        const { error: upsertErr } = await supabase.from('pos_orders').upsert(fullPayload, { onConflict: 'id' });
-        if (upsertErr) {
-          console.warn('[db] pos_orders full upsert warning, retrying with fallback payload:', upsertErr.message);
-          // Fallback payload: safe columns only, items and vehicle encoded in notes
-          const safePayload = {
-            id: orderId,
-            tenant_id: tenantId,
-            order_number: String(orderNumber),
-            status: 'PAID',
-            customer_name: input.customerName || null,
-            payment_method: input.paymentMethod,
-            subtotal: input.subtotal,
-            discount: input.discount ?? 0,
-            tax: input.tax,
-            total: input.total,
-            notes: JSON.stringify({
-              items: input.items,
-              notes: input.notes,
-              paidAmount: input.paidAmount,
-              customerPhone: phoneVal,
-              phone: phoneVal,
-              vehicle: input.vehiclePlateNumber ? {
+          vehicle_id: resolvedVehicleId,
+          vehicle_info: input.vehiclePlateNumber
+            ? JSON.stringify({
                 plateNumber: input.vehiclePlateNumber,
                 makeModel: input.vehicleMakeModel,
                 mileage: input.vehicleMileage,
                 phone: phoneVal,
-              } : undefined,
-            }),
-            created_at: now,
-            updated_at: now,
-          };
-          const { error: safeErr } = await supabase.from('pos_orders').upsert(safePayload, { onConflict: 'id' });
-          if (safeErr) {
-            console.error('[db] pos_orders safe upsert error:', safeErr.message);
+              })
+            : null,
+          payment_method: input.paymentMethod,
+          subtotal: input.subtotal,
+          discount: input.discount ?? 0,
+          tax: input.tax,
+          total: input.total,
+          paid_amount: input.paidAmount,
+          items: JSON.stringify(input.items),
+          notes: JSON.stringify({
+            items: input.items,
+            notes: input.notes,
+            paidAmount: input.paidAmount,
+            customerPhone: phoneVal,
+            phone: phoneVal,
+            vehicle: input.vehiclePlateNumber
+              ? {
+                  plateNumber: input.vehiclePlateNumber,
+                  makeModel: input.vehicleMakeModel,
+                  mileage: input.vehicleMileage,
+                  phone: phoneVal,
+                }
+              : undefined,
+          }),
+          created_at: now,
+          updated_at: now,
+        });
+
+        let savedInSupabase = false;
+        for (let attempt = 0; attempt < 3 && !savedInSupabase; attempt++) {
+          const safePayload = buildSafePayload(orderNumber);
+          const { error: upsertErr } = await supabase
+            .from('pos_orders')
+            .upsert(safePayload, { onConflict: 'id' });
+
+          if (!upsertErr) {
+            savedInSupabase = true;
+            break;
+          }
+
+          const msg = (upsertErr.message || '').toLowerCase();
+          if (msg.includes('unique') || msg.includes('duplicate') || upsertErr.code === '23505') {
+            // Another device took this order_number; advance and retry
+            orderNumber = await this.nextOrderNumber(tenantId);
+            if (attempt > 0) orderNumber += attempt;
+            continue;
+          }
+
+          // Fallback minimal payload if any optional column is missing
+          const { error: minErr } = await supabase.from('pos_orders').upsert(
+            {
+              id: orderId,
+              tenant_id: tenantId,
+              order_number: String(orderNumber),
+              status: 'PAID',
+              customer_name: input.customerName || null,
+              payment_method: input.paymentMethod,
+              subtotal: input.subtotal,
+              discount: input.discount ?? 0,
+              tax: input.tax,
+              total: input.total,
+              notes: safePayload.notes,
+              created_at: now,
+              updated_at: now,
+            },
+            { onConflict: 'id' }
+          );
+          if (!minErr) {
+            savedInSupabase = true;
+            break;
+          }
+          if ((minErr.message || '').toLowerCase().includes('unique') || minErr.code === '23505') {
+            orderNumber = (await this.nextOrderNumber(tenantId)) + attempt + 1;
+          } else {
+            console.error('[db] pos_orders safe upsert error:', minErr.message);
+            break;
           }
         }
 
@@ -1165,17 +1358,20 @@ export const posOrderRepo = {
       };
     }
 
+    const sanitized = sanitizePOSOrder(finalOrder);
+
     try {
-      if (typeof window !== 'undefined' && finalOrder) {
+      if (typeof window !== 'undefined' && sanitized) {
         const cacheKey = `genx:pos_orders_cache:${tenantId}`;
         const raw = localStorage.getItem(cacheKey);
         const prev: POSOrder[] = raw ? JSON.parse(raw) : [];
-        const next = [finalOrder, ...prev.filter((o) => o.id !== finalOrder!.id)];
-        localStorage.setItem(cacheKey, JSON.stringify(next.slice(0, 150)));
+        const next = [sanitized, ...prev.filter((o) => o && o.id !== sanitized.id)];
+        localStorage.setItem(cacheKey, JSON.stringify(next.slice(0, 300)));
       }
     } catch {}
 
-    return finalOrder;
+    notifyPosOrdersUpdated(tenantId, sanitized);
+    return sanitized;
   },
 
   /** Soft-delete: set status to CANCELLED */
@@ -1209,6 +1405,7 @@ export const posOrderRepo = {
         }
       }
     } catch {}
+    notifyPosOrdersUpdated(tenantId);
   },
 
   /**
@@ -1689,10 +1886,30 @@ export const serviceRepo = {
 
 export const vehicleRepo = {
   async findAll(tenantId = getCurrentTenantId()): Promise<Vehicle[]> {
-    const results: Vehicle[] = [];
-    const seenPlates = new Set<string>();
+    const mergedByNormPlate = new Map<string, Vehicle>();
 
-    // 1. From localStorage cache (instant synchronous retrieval)
+    const upsertIntoMap = (v: Vehicle, overwriteExisting: boolean) => {
+      if (!v || v.tenantId !== tenantId) return;
+      if (isShadowPhoneVehicle(v) || looksLikePhoneNumber(v.licensePlate)) return;
+      const norm = normalizePlate(v.licensePlate);
+      if (!norm) return;
+      const existing = mergedByNormPlate.get(norm);
+      if (!existing) {
+        mergedByNormPlate.set(norm, v);
+      } else if (overwriteExisting) {
+        // Merge safely without losing mileage/phone/customerName
+        mergedByNormPlate.set(norm, {
+          ...existing,
+          ...v,
+          customerName: v.customerName || existing.customerName,
+          phone: v.phone || existing.phone,
+          customerPhone: v.customerPhone || v.phone || existing.customerPhone || existing.phone,
+          mileage: v.mileage ?? existing.mileage,
+        });
+      }
+    };
+
+    // 1. From localStorage cache (instant synchronous fallback)
     try {
       if (typeof window !== 'undefined') {
         const raw = localStorage.getItem(`genx:vehicles_cache:${tenantId}`);
@@ -1700,13 +1917,7 @@ export const vehicleRepo = {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
             for (const v of parsed) {
-              if (v && v.tenantId === tenantId) {
-                const clean = (v.licensePlate || '').trim().toUpperCase();
-                if (clean && !seenPlates.has(clean)) {
-                  seenPlates.add(clean);
-                  results.push(v);
-                }
-              }
+              upsertIntoMap(v, false);
             }
           }
         }
@@ -1719,38 +1930,19 @@ export const vehicleRepo = {
       const rows = await db.select<any[]>('SELECT * FROM vehicles WHERE tenant_id = ? ORDER BY updated_at DESC', [tenantId]);
       if (rows && rows.length > 0) {
         for (const r of rows) {
-          const v = mapVehicle(r);
-          if (v.tenantId === tenantId) {
-            const clean = v.licensePlate.trim().toUpperCase();
-            if (clean && !seenPlates.has(clean)) {
-              seenPlates.add(clean);
-              results.push(v);
-            }
-          }
+          upsertIntoMap(mapVehicle(r), false);
         }
       }
     } catch {}
 
-    // 3. From Supabase Cloud vehicles table
+    // 3. From Supabase Cloud vehicles table (paginated, server authoritative)
     if (isSupabaseConfigured()) {
       try {
-        const { data, error } = await supabase
-          .from('vehicles')
-          .select('*')
-          .eq('tenant_id', tenantId)
-          .order('updated_at', { ascending: false });
-
-        if (!error && data) {
+        const { data, error } = await fetchAllFromSupabase('vehicles', tenantId, 'updated_at', false);
+        if (!error && Array.isArray(data)) {
           for (const row of data) {
             if (String(row.tenant_id) === tenantId) {
-              const v = mapVehicle(row);
-              if (v.tenantId === tenantId) {
-                const clean = v.licensePlate.trim().toUpperCase();
-                if (clean && !seenPlates.has(clean)) {
-                  seenPlates.add(clean);
-                  results.push(v);
-                }
-              }
+              upsertIntoMap(mapVehicle(row), true);
             }
           }
         }
@@ -1759,35 +1951,34 @@ export const vehicleRepo = {
       }
     }
 
-    // 4. Synthesize vehicles directly from pos_orders so any invoiced vehicle is 100% guaranteed to show
+    // 4. Synthesize vehicles from pos_orders only when not already in vehicles (ignore phone-as-plate)
     try {
       const allOrders = await posOrderRepo.findLocal(tenantId);
       for (const ord of allOrders) {
         if (ord.tenantId !== tenantId) continue;
         let plate = (ord.vehiclePlateNumber || '').trim().toUpperCase();
         let makeModel = ord.vehicleMakeModel || '';
-        let mileage = ord.vehicleMileage != null ? Number(ord.vehicleMileage) : undefined;
+        let mileage = ord.vehicleMileage != null && ord.vehicleMileage !== '' ? Number(ord.vehicleMileage) : undefined;
         let customerName = ord.customerName;
 
         if (!plate && ord.notes) {
-          try {
-            const parsed = typeof ord.notes === 'string' ? JSON.parse(ord.notes) : ord.notes;
-            if (parsed?.vehicle?.plateNumber || parsed?.vehicle?.regNo) {
-              plate = String(parsed.vehicle.plateNumber || parsed.vehicle.regNo).trim().toUpperCase();
-              if (parsed.vehicle.makeModel) makeModel = parsed.vehicle.makeModel;
-              if (parsed.vehicle.mileage != null) mileage = Number(parsed.vehicle.mileage);
-            }
-          } catch {}
+          const parsed = parseJsonSafe(ord.notes);
+          if (parsed?.vehicle?.plateNumber || parsed?.vehicle?.regNo) {
+            plate = String(parsed.vehicle.plateNumber || parsed.vehicle.regNo).trim().toUpperCase();
+            if (parsed.vehicle.makeModel) makeModel = parsed.vehicle.makeModel;
+            if (parsed.vehicle.mileage != null && parsed.vehicle.mileage !== '') mileage = Number(parsed.vehicle.mileage);
+          }
         }
 
-        if (plate && !seenPlates.has(plate)) {
-          seenPlates.add(plate);
+        if (!plate || looksLikePhoneNumber(plate)) continue;
+        const norm = normalizePlate(plate);
+        if (norm && !mergedByNormPlate.has(norm)) {
           const parts = makeModel.split(' ');
           const make = parts[0] || 'Vehicle';
           const model = parts.slice(1).join(' ') || '';
           const ordPhone = (ord.customerPhone || ord.phone || '').trim() || undefined;
-          results.push({
-            id: `v-${plate}`,
+          mergedByNormPlate.set(norm, {
+            id: `v-${norm}`,
             tenantId,
             licensePlate: plate,
             make,
@@ -1796,7 +1987,7 @@ export const vehicleRepo = {
             customerName,
             phone: ordPhone,
             customerPhone: ordPhone,
-            mileage,
+            mileage: Number.isFinite(mileage) ? mileage : undefined,
             createdAt: ord.createdAt,
             updatedAt: ord.createdAt,
           });
@@ -1806,22 +1997,22 @@ export const vehicleRepo = {
       console.warn('[db] Error synthesizing vehicles from orders:', e);
     }
 
-    const filtered = results.filter((v) => v.tenantId === tenantId);
+    const filtered = Array.from(mergedByNormPlate.values()).filter((v) => v.tenantId === tenantId);
 
-    // Fallback: for any vehicle with missing phone, check if any order with matching plate has a phone
+    // Fallback: for any vehicle with missing phone, check if any order with matching normalized plate has a phone
     try {
       const allOrders = await posOrderRepo.findLocal(tenantId);
       const platePhoneMap = new Map<string, string>();
       for (const ord of allOrders) {
         const p = (ord.customerPhone || ord.phone || '').trim();
-        const plt = (ord.vehiclePlateNumber || '').trim().toUpperCase();
-        if (p && plt && !platePhoneMap.has(plt)) {
-          platePhoneMap.set(plt, p);
+        const norm = normalizePlate(ord.vehiclePlateNumber);
+        if (p && norm && !platePhoneMap.has(norm)) {
+          platePhoneMap.set(norm, p);
         }
       }
       for (const v of filtered) {
         if (!v.phone) {
-          const matched = platePhoneMap.get(v.licensePlate.trim().toUpperCase());
+          const matched = platePhoneMap.get(normalizePlate(v.licensePlate));
           if (matched) {
             v.phone = matched;
             v.customerPhone = matched;
@@ -1830,10 +2021,10 @@ export const vehicleRepo = {
       }
     } catch {}
 
-    // Save to cache
+    // Save to cache (up to 500 vehicles so older vehicles aren't truncated)
     try {
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`genx:vehicles_cache:${tenantId}`, JSON.stringify(filtered.slice(0, 200)));
+        localStorage.setItem(`genx:vehicles_cache:${tenantId}`, JSON.stringify(filtered.slice(0, 500)));
       }
     } catch {}
 
@@ -1846,13 +2037,14 @@ export const vehicleRepo = {
 
   async findByPlate(plate: string, tenantId = getCurrentTenantId()): Promise<Vehicle | null> {
     const cleanPlate = (plate || '').trim().toUpperCase();
-    if (!cleanPlate) return null;
+    const targetNorm = normalizePlate(cleanPlate);
+    if (!targetNorm) return null;
 
     const all = await this.findAll(tenantId);
     const found = all.find(
       (v) =>
         v.licensePlate.trim().toUpperCase() === cleanPlate ||
-        v.licensePlate.replace(/\s+/g, '').toUpperCase() === cleanPlate.replace(/\s+/g, '')
+        normalizePlate(v.licensePlate) === targetNorm
     );
     return found || null;
   },
@@ -1873,8 +2065,10 @@ export const vehicleRepo = {
     notes?: string;
   }): Promise<Vehicle> {
     const tenantId = v.tenantId || getCurrentTenantId();
-    const cleanPlate = (v.licensePlate || '').trim().toUpperCase();
-    const existing = await this.findByPlate(cleanPlate, tenantId);
+    const inputPlateClean = (v.licensePlate || '').trim().toUpperCase();
+    const existing = await this.findByPlate(inputPlateClean, tenantId);
+    // Do NOT overwrite an already-stored license_plate format (e.g. preserve existing spacing/dashes)
+    const plateToStore = existing?.licensePlate || inputPlateClean;
 
     const id = existing?.id && !existing.id.startsWith('v-') ? existing.id : safeUUID();
     const now = Date.now();
@@ -1904,7 +2098,7 @@ export const vehicleRepo = {
       make: v.make || existing?.make || 'General',
       model: v.model || existing?.model || 'Vehicle',
       year: yr,
-      licensePlate: cleanPlate,
+      licensePlate: plateToStore,
       vin: v.vin || existing?.vin,
       color: v.color || existing?.color,
       mileage: mileageNum != null ? mileageNum : undefined,
@@ -1922,7 +2116,7 @@ export const vehicleRepo = {
           make: updatedVehicle.make,
           model: updatedVehicle.model,
           year: String(updatedVehicle.year),
-          license_plate: cleanPlate,
+          license_plate: plateToStore,
           vin: updatedVehicle.vin || null,
           color: updatedVehicle.color || null,
           phone: phoneToSave || null,
@@ -1939,7 +2133,7 @@ export const vehicleRepo = {
             make: updatedVehicle.make,
             model: updatedVehicle.model,
             year: String(updatedVehicle.year),
-            license_plate: cleanPlate,
+            license_plate: plateToStore,
             vin: updatedVehicle.vin || null,
             color: updatedVehicle.color || null,
             notes: notesPayload,
@@ -1970,12 +2164,12 @@ export const vehicleRepo = {
         try {
           await db.execute(
             `INSERT INTO vehicles (id, tenant_id, customer_id, customer_name, make, model, year, license_plate, vin, color, mileage, phone, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            [id, tenantId, updatedVehicle.customerId || null, updatedVehicle.customerName || null, updatedVehicle.make, updatedVehicle.model, yr, cleanPlate, updatedVehicle.vin || null, updatedVehicle.color || null, mileageNum, phoneToSave || null, notesPayload, createdAt, now]
+            [id, tenantId, updatedVehicle.customerId || null, updatedVehicle.customerName || null, updatedVehicle.make, updatedVehicle.model, yr, plateToStore, updatedVehicle.vin || null, updatedVehicle.color || null, mileageNum, phoneToSave || null, notesPayload, createdAt, now]
           );
         } catch {
           await db.execute(
             `INSERT INTO vehicles (id, tenant_id, customer_id, customer_name, make, model, year, license_plate, vin, color, mileage, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            [id, tenantId, updatedVehicle.customerId || null, updatedVehicle.customerName || null, updatedVehicle.make, updatedVehicle.model, yr, cleanPlate, updatedVehicle.vin || null, updatedVehicle.color || null, mileageNum, notesPayload, createdAt, now]
+            [id, tenantId, updatedVehicle.customerId || null, updatedVehicle.customerName || null, updatedVehicle.make, updatedVehicle.model, yr, plateToStore, updatedVehicle.vin || null, updatedVehicle.color || null, mileageNum, notesPayload, createdAt, now]
           );
         }
       }
@@ -1988,13 +2182,15 @@ export const vehicleRepo = {
         const cacheKey = `genx:vehicles_cache:${tenantId}`;
         const raw = localStorage.getItem(cacheKey);
         const prev: Vehicle[] = raw ? JSON.parse(raw) : [];
+        const targetNorm = normalizePlate(plateToStore);
         const next = [
           updatedVehicle,
           ...prev.filter(
-            (item) => item.licensePlate.trim().toUpperCase() !== cleanPlate
+            (item) => normalizePlate(item.licensePlate) !== targetNorm
           ),
         ];
-        localStorage.setItem(cacheKey, JSON.stringify(next.slice(0, 200)));
+        localStorage.setItem(cacheKey, JSON.stringify(next.slice(0, 500)));
+        window.dispatchEvent(new CustomEvent('genx:vehicles-updated', { detail: { tenantId, vehicle: updatedVehicle } }));
       }
     } catch {}
 
@@ -2003,21 +2199,31 @@ export const vehicleRepo = {
 
   async getVehicleHistory(plate: string, tenantId = getCurrentTenantId()): Promise<{ vehicle: Vehicle | null; orders: POSOrder[] }> {
     const cleanPlate = (plate || '').trim().toUpperCase();
+    const targetNorm = normalizePlate(cleanPlate);
     const vehicle = await this.findByPlate(cleanPlate, tenantId);
     const allOrders = await posOrderRepo.findAll(tenantId);
 
     const matchingOrders = allOrders.filter((o) => {
-      const oPlate = (o.vehiclePlateNumber || '').trim().toUpperCase();
-      if (oPlate && (oPlate === cleanPlate || oPlate.replace(/\s+/g, '') === cleanPlate.replace(/\s+/g, ''))) return true;
+      if (vehicle?.id && !vehicle.id.startsWith('v-') && o.vehicleId === vehicle.id) return true;
+      const oNorm = normalizePlate(o.vehiclePlateNumber);
+      if (oNorm && targetNorm && oNorm === targetNorm) return true;
       if (o.notes) {
-        try {
-          const parsed = typeof o.notes === 'string' ? JSON.parse(o.notes) : o.notes;
-          const nPlate = String(parsed?.vehicle?.plateNumber || parsed?.vehicle?.regNo || '').trim().toUpperCase();
-          if (nPlate && (nPlate === cleanPlate || nPlate.replace(/\s+/g, '') === cleanPlate.replace(/\s+/g, ''))) return true;
-        } catch {}
+        const parsed = parseJsonSafe(o.notes);
+        const nNorm = normalizePlate(parsed?.vehicle?.plateNumber || parsed?.vehicle?.regNo);
+        if (nNorm && targetNorm && nNorm === targetNorm) return true;
       }
       return false;
     });
+
+    // Legacy fallback: if no pos_orders matched (or to supplement missing pos_orders), check auto_care_invoices
+    if (matchingOrders.length === 0 && vehicle) {
+      try {
+        const legacyOrders = await findLegacyInvoiceHistoryForVehicles([vehicle], matchingOrders, tenantId);
+        matchingOrders.push(...legacyOrders);
+      } catch (e) {
+        console.warn('[db] Legacy invoice history fallback warning:', e);
+      }
+    }
 
     return {
       vehicle,
@@ -2025,6 +2231,137 @@ export const vehicleRepo = {
     };
   },
 };
+
+/**
+ * Legacy fallback reader: maps historical auto_care_invoices & service_jobs
+ * that are missing from pos_orders into POSOrder-shaped service records
+ * (matched by vehicle_id, normalized plate in vehicle_info/notes, customer phone,
+ * or customer_name + checkout timestamp within ±2 minutes).
+ */
+export async function findLegacyInvoiceHistoryForVehicles(
+  vehicles: Vehicle[],
+  existingPosOrders: POSOrder[],
+  tenantId = getCurrentTenantId()
+): Promise<POSOrder[]> {
+  if (!vehicles.length) return [];
+
+  const invoices = await invoiceRepo.findAll(tenantId);
+  if (!invoices.length) return [];
+
+  // Build quick indices
+  const plateIndex = new Map<string, Vehicle>();
+  const phoneIndex = new Map<string, Vehicle[]>();
+  const nameIndex = new Map<string, Vehicle[]>();
+  for (const v of vehicles) {
+    const norm = normalizePlate(v.licensePlate);
+    if (norm) plateIndex.set(norm, v);
+    const ph = normalizePhoneDigits(v.phone || (v as any).customerPhone);
+    if (ph) {
+      if (!phoneIndex.has(ph)) phoneIndex.set(ph, []);
+      phoneIndex.get(ph)!.push(v);
+    }
+    const cname = String(v.customerName || '').trim().toLowerCase();
+    if (cname && cname !== 'walk-in customer') {
+      if (!nameIndex.has(cname)) nameIndex.set(cname, []);
+      nameIndex.get(cname)!.push(v);
+    }
+  }
+
+  const syntheticOrders: POSOrder[] = [];
+
+  for (const inv of invoices) {
+    // Skip if already represented by an existing pos_order (same timestamp window ±15s & same total)
+    const alreadyInPosOrders = existingPosOrders.some(
+      (po) =>
+        Math.abs(po.createdAt - inv.createdAt) <= 15_000 &&
+        Math.abs(Number(po.total) - Number(inv.total)) < 0.01
+    );
+    if (alreadyInPosOrders) continue;
+
+    const invRaw = inv as any;
+    const vInfoObj = parseJsonSafe(invRaw.vehicleInfo ?? invRaw.vehicle_info);
+    const notesObj = parseJsonSafe(inv.notes);
+    const rawPlate =
+      invRaw.vehiclePlateNumber ||
+      vInfoObj?.plateNumber ||
+      vInfoObj?.regNo ||
+      notesObj?.vehicle?.plateNumber ||
+      notesObj?.vehicle?.regNo ||
+      '';
+    const invNormPlate = normalizePlate(rawPlate);
+
+    let matchedVehicle: Vehicle | undefined = invNormPlate ? plateIndex.get(invNormPlate) : undefined;
+
+    if (!matchedVehicle && invRaw.vehicleId) {
+      matchedVehicle = vehicles.find((v) => v.id === invRaw.vehicleId);
+    }
+
+    if (!matchedVehicle) {
+      const ph = normalizePhoneDigits(invRaw.customerPhone ?? invRaw.customer_phone ?? notesObj?.phone);
+      if (ph) {
+        const candidates = phoneIndex.get(ph) || [];
+        if (candidates.length === 1) {
+          matchedVehicle = candidates[0];
+        } else if (candidates.length > 1) {
+          matchedVehicle = candidates.find(
+            (v) => Math.abs(inv.createdAt - v.createdAt) <= 180_000
+          );
+        }
+      }
+    }
+
+    if (!matchedVehicle) {
+      const cname = String(inv.customerName || '').trim().toLowerCase();
+      if (cname && cname !== 'walk-in customer') {
+        const candidates = nameIndex.get(cname) || [];
+        matchedVehicle = candidates.find(
+          (v) => Math.abs(inv.createdAt - v.createdAt) <= 180_000
+        );
+      }
+    }
+
+    if (!matchedVehicle) continue;
+
+    const numericInv = Number(String(inv.invoiceNumber || '').replace(/[^0-9]/g, '')) || 0;
+    const mappedItems: POSOrderItem[] = Array.isArray(inv.items)
+      ? inv.items.map((it: any, idx: number) => ({
+          id: it.id ?? idx,
+          name: String(it.name || 'Item'),
+          price: Number(it.unitPrice ?? it.price ?? 0),
+          quantity: Number(it.quantity ?? 1) || 1,
+          type: it.type === 'service' ? 'service' : 'product',
+        }))
+      : [];
+
+    syntheticOrders.push(
+      sanitizePOSOrder({
+        id: `legacy-inv-${inv.id}`,
+        tenantId,
+        orderNumber: numericInv || 1,
+        status: String(inv.status || '').toLowerCase() === 'cancelled' ? 'CANCELLED' : 'PAID',
+        customerName: inv.customerName || matchedVehicle.customerName,
+        customerPhone: matchedVehicle.phone,
+        phone: matchedVehicle.phone,
+        customerId: inv.customerId,
+        vehicleId: matchedVehicle.id,
+        vehiclePlateNumber: matchedVehicle.licensePlate,
+        vehicleMakeModel: `${matchedVehicle.make || ''} ${matchedVehicle.model || ''}`.trim() || undefined,
+        vehicleMileage: vInfoObj?.mileage ?? notesObj?.vehicle?.mileage ?? matchedVehicle.mileage,
+        paymentMethod: inv.paymentMethod || 'cash',
+        subtotal: inv.subtotal,
+        tax: inv.tax,
+        total: inv.total,
+        paidAmount: inv.total,
+        items: mappedItems,
+        notes: typeof notesObj?.notes === 'string' ? notesObj.notes : (inv.invoiceNumber ? `Legacy Invoice ${inv.invoiceNumber}` : undefined),
+        createdAt: inv.createdAt,
+        updatedAt: inv.updatedAt,
+      })
+    );
+  }
+
+  return syntheticOrders;
+}
 
 export const invoiceRepo = {
   async create(inv: Omit<AutoCareInvoice, 'id' | 'createdAt' | 'updatedAt'>): Promise<AutoCareInvoice> {
@@ -2136,11 +2473,7 @@ export const invoiceRepo = {
   async findAll(tenantId = getCurrentTenantId()): Promise<AutoCareInvoice[]> {
     if (isSupabaseConfigured()) {
       try {
-        const { data, error } = await supabase
-          .from('auto_care_invoices')
-          .select('*')
-          .eq('tenant_id', tenantId)
-          .order('created_at', { ascending: false });
+        const { data, error } = await fetchAllFromSupabase('auto_care_invoices', tenantId, 'created_at', false);
 
         if (!error && data) {
           return data.map(mapInvoice);
@@ -2254,8 +2587,9 @@ export async function backfillVehiclePhoneFromOrders(
       }
 
       if (phone) {
-        if (plate && !plateToPhone.has(plate)) {
-          plateToPhone.set(plate, phone);
+        const normPlate = normalizePlate(plate);
+        if (normPlate && !plateToPhone.has(normPlate)) {
+          plateToPhone.set(normPlate, phone);
         }
         if (ord.customerName && ord.customerName.trim() && ord.customerName !== 'Walk-in Customer') {
           const cName = ord.customerName.trim().toLowerCase();
@@ -2282,12 +2616,15 @@ export async function backfillVehiclePhoneFromOrders(
 
     // Update vehicles where phone is currently missing
     for (const v of vehicles) {
+      if (isShadowPhoneVehicle(v) || looksLikePhoneNumber(v.licensePlate)) {
+        continue; // Never propagate or re-upsert phone-as-plate shadow rows
+      }
       if (v.phone && v.phone.trim().length > 0) {
         continue; // Do NOT overwrite existing vehicle phone if it already has a value
       }
 
-      const cleanPlate = v.licensePlate.trim().toUpperCase();
-      let foundPhone = plateToPhone.get(cleanPlate);
+      const normPlate = normalizePlate(v.licensePlate);
+      let foundPhone = normPlate ? plateToPhone.get(normPlate) : undefined;
 
       if (!foundPhone && v.customerName && v.customerName.trim() !== 'Walk-in Customer') {
         foundPhone = customerNameToPhone.get(v.customerName.trim().toLowerCase());

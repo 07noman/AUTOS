@@ -19,8 +19,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { posOrderRepo, type POSOrder, type POSOrderItem } from '../../lib/auto-care-db';
+import { posOrderRepo, sanitizePOSOrder, type POSOrder, type POSOrderItem } from '../../lib/auto-care-db';
 import { getCurrentTenantId } from '../../lib/db';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import './POSOrdersPage.css';
 
 type FilterType = 'all' | 'COMPLETED' | 'ONGOING' | 'CANCELLED';
@@ -363,7 +364,7 @@ function SummaryReportModal({ orders, dateTitle, onClose }: SummaryModalProps) {
   );
 }
 
-export function POSOrdersPage() {
+function POSOrdersPageContent() {
   const navigate = useNavigate();
   const [orders, setOrders] = useState<POSOrder[]>(() => {
     try {
@@ -373,7 +374,9 @@ export function POSOrdersPage() {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.filter((o: any) => o && o.tenantId === tenantId);
+            return parsed
+              .filter((o: any) => o && o.id && o.tenantId === tenantId)
+              .map((o: any) => sanitizePOSOrder(o));
           }
         }
       }
@@ -399,16 +402,20 @@ export function POSOrdersPage() {
     if (isManual) setRefreshing(true);
     const tenantId = getCurrentTenantId();
     try {
-      // 1. Instant local load from SQLite and IndexedDB (< 5ms) strictly for this tenant
-      const local = (await posOrderRepo.findLocal(tenantId)).filter((o) => o.tenantId === tenantId);
+      // 1. Instant local load only if state is currently empty (prevents stale cache overwriting synced state)
+      const local = (await posOrderRepo.findLocal(tenantId))
+        .filter((o) => o && o.tenantId === tenantId)
+        .map(sanitizePOSOrder);
       if (local.length > 0) {
-        setOrders(local);
+        setOrders((prev) => (prev.length === 0 ? local : prev));
         setSelected((prev) => prev ?? local[0] ?? null);
         setLoading(false);
       }
 
-      // 2. Background revalidation from database / Supabase strictly for this tenant
-      const all = (await posOrderRepo.findAll(tenantId)).filter((o) => o.tenantId === tenantId);
+      // 2. Always force fresh server-side refetch from Supabase strictly for this tenant
+      const all = (await posOrderRepo.findAll(tenantId))
+        .filter((o) => o && o.tenantId === tenantId)
+        .map(sanitizePOSOrder);
       setOrders(all);
       setSelected((prev) => {
         if (!prev && all.length > 0) return all[0];
@@ -426,8 +433,35 @@ export function POSOrdersPage() {
   useEffect(() => {
     void loadOrders();
     const onFocus = () => void loadOrders();
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void loadOrders();
+      }
+    };
+    const onOrdersUpdated = () => void loadOrders();
+    const onOnline = () => void loadOrders();
+
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('genx:pos-orders-updated', onOrdersUpdated);
+    window.addEventListener('genx:sync-change-applied', onOrdersUpdated);
+
+    // Multi-device sync polling every 12 seconds while Orders view is open
+    const pollId = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadOrders(false);
+      }
+    }, 12000);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('genx:pos-orders-updated', onOrdersUpdated);
+      window.removeEventListener('genx:sync-change-applied', onOrdersUpdated);
+      window.clearInterval(pollId);
+    };
   }, [loadOrders]);
 
   const isCompleted = (status: string) => {
@@ -554,38 +588,62 @@ export function POSOrdersPage() {
   };
 
   const formatDate = (ts: number) => {
-    const d = new Date(ts);
-    return d.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
+    try {
+      const n = Number(ts);
+      if (!Number.isFinite(n) || n <= 0) return '—';
+      const d = new Date(n);
+      if (Number.isNaN(d.getTime())) return '—';
+      return d.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+    } catch {
+      return '—';
+    }
   };
 
   const formatTime = (ts: number) => {
-    const d = new Date(ts);
-    return d.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    try {
+      const n = Number(ts);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      const d = new Date(n);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
   };
 
-  const formatCurrency = (amount: number) =>
-    `Rs. ${Number(amount || 0).toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
+  const formatCurrency = (amount: unknown) => {
+    const n = Number(amount ?? 0);
+    const safe = Number.isFinite(n) ? n : 0;
+    try {
+      return `Rs. ${safe.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    } catch {
+      return `Rs. ${safe.toFixed(2)}`;
+    }
+  };
 
-  const statusLabel = (s: string) => {
+  const statusLabel = (s: unknown) => {
     const upper = String(s || '').toUpperCase();
     if (upper === 'ONGOING' || upper === 'PENDING') return 'Ongoing';
     if (upper === 'PAID' || upper === 'COMPLETED') return 'Completed';
     if (upper === 'CANCELLED') return 'Cancelled';
-    return s;
+    return upper || 'Ongoing';
   };
 
   const totalItems = (order: POSOrder) =>
-    order.items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0);
+    (Array.isArray(order?.items) ? order.items : []).reduce(
+      (sum, i) => sum + (Number(i?.quantity) || 0),
+      0
+    );
 
   if (loading && orders.length === 0) {
     return (
@@ -835,10 +893,10 @@ export function POSOrdersPage() {
 
                   <div className="pos-orders-item-right">
                     <span className="pos-orders-item-total">
-                      {formatCurrency(order.total)}
+                      {formatCurrency(order?.total ?? 0)}
                     </span>
-                    <span className={`pos-orders-status-badge ${order.status.toLowerCase()}`}>
-                      {statusLabel(order.status)}
+                    <span className={`pos-orders-status-badge ${String(order?.status || 'ongoing').toLowerCase()}`}>
+                      {statusLabel(order?.status)}
                     </span>
                     <div className="pos-orders-item-actions">
                       <button
@@ -883,10 +941,10 @@ export function POSOrdersPage() {
               <div className="pos-orders-detail-header">
                 <div>
                   <h2 className="pos-orders-detail-num">
-                    Order #{String(selected.orderNumber).padStart(4, '0')}
+                    Order #{String(selected?.orderNumber ?? 0).padStart(4, '0')}
                   </h2>
-                  <span className={`pos-orders-status-badge ${selected.status.toLowerCase()}`}>
-                    {statusLabel(selected.status)}
+                  <span className={`pos-orders-status-badge ${String(selected?.status || 'ongoing').toLowerCase()}`}>
+                    {statusLabel(selected?.status)}
                   </span>
                 </div>
                 <button
@@ -931,19 +989,19 @@ export function POSOrdersPage() {
                 {/* Items list */}
                 <div className="pos-orders-detail-items">
                   <h3 className="pos-orders-detail-section-title">Items</h3>
-                  {selected.items.length === 0 ? (
+                  {!Array.isArray(selected?.items) || selected.items.length === 0 ? (
                     <p className="pos-orders-detail-no-items">No items</p>
                   ) : (
                     selected.items.map((item: POSOrderItem, idx: number) => (
                       <div key={idx} className="pos-orders-detail-item-row">
                         <div className="pos-orders-detail-item-info">
-                          <span className="pos-orders-detail-item-name">{item.name}</span>
+                          <span className="pos-orders-detail-item-name">{item?.name || 'Item'}</span>
                           <span className="pos-orders-detail-item-qty">
-                            {item.quantity} × {formatCurrency(item.price)}
+                            {Number(item?.quantity) || 1} × {formatCurrency(item?.price ?? 0)}
                           </span>
                         </div>
                         <span className="pos-orders-detail-item-total">
-                          {formatCurrency(item.price * item.quantity)}
+                          {formatCurrency((Number(item?.price) || 0) * (Number(item?.quantity) || 1))}
                         </span>
                       </div>
                     ))
@@ -1029,6 +1087,14 @@ export function POSOrdersPage() {
         />
       )}
     </div>
+  );
+}
+
+export function POSOrdersPage() {
+  return (
+    <ErrorBoundary moduleName="POS Orders">
+      <POSOrdersPageContent />
+    </ErrorBoundary>
   );
 }
 

@@ -12,7 +12,7 @@ import {
   History,
   Sparkles,
 } from 'lucide-react';
-import { vehicleRepo } from '@/lib/auto-care-db';
+import { vehicleRepo, normalizePlate } from '@/lib/auto-care-db';
 import { getCurrentTenantId } from '@/lib/db';
 import type { Vehicle } from '@genx/types/domain/auto-care';
 
@@ -95,15 +95,18 @@ export default function POSVehicleModal({
     }
   }, [isOpen, currentDetails]);
 
-  // When regNo changes, check suggestions and existing vehicle auto-fill
+  // When regNo changes, check suggestions and existing vehicle auto-fill (normalized plate + phone/name)
   const handleRegNoChange = (value: string) => {
     setRegNo(value);
     const clean = value.trim().toUpperCase();
+    const norm = normalizePlate(clean);
     if (clean.length >= 2) {
       const matches = savedVehicles.filter(
         (v) =>
           v.licensePlate?.toUpperCase().includes(clean) ||
-          v.customerName?.toLowerCase().includes(clean.toLowerCase())
+          (norm && normalizePlate(v.licensePlate).includes(norm)) ||
+          v.customerName?.toLowerCase().includes(clean.toLowerCase()) ||
+          v.phone?.includes(clean)
       );
       setPlateSuggestions(matches.slice(0, 5));
     } else {

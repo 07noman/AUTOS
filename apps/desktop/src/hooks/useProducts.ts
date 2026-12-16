@@ -32,6 +32,32 @@ export function subscribeToRealtimeSync(tenantId: string, queryClient: ReturnTyp
     )
     .on(
       'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_orders', filter: `tenant_id=eq.${tenantId}` },
+      () => {
+        queryClient.invalidateQueries({ queryKey: ['pos_orders'] });
+        queryClient.invalidateQueries({ queryKey: ['orders'] });
+        queryClient.invalidateQueries({ queryKey: ['sales'] });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('genx:pos-orders-updated', { detail: { tenantId, fromRealtime: true } })
+          );
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'vehicles', filter: `tenant_id=eq.${tenantId}` },
+      () => {
+        queryClient.invalidateQueries({ queryKey: ['vehicles'] });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('genx:vehicles-updated', { detail: { tenantId, fromRealtime: true } })
+          );
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
       { event: '*', schema: 'public', table: 'customers', filter: `tenant_id=eq.${tenantId}` },
       () => {
         queryClient.invalidateQueries({ queryKey: ['customers'] });
