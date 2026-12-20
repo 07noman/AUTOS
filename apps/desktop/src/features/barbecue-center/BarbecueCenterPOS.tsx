@@ -26,6 +26,8 @@ import {
   LogOut,
   Eye,
   RotateCcw,
+  User as UserRound,
+  X,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
@@ -102,6 +104,7 @@ export function BarbecueCenterPOS() {
   const [eventWalima, setEventWalima] = useState(false);
   const [eventParty, setEventParty] = useState(false);
   const [bamaqam, setBamaqam] = useState('');
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
 
   // Footer financial state
   const [advanceInput, setAdvanceInput] = useState<string>('0');
@@ -437,138 +440,57 @@ export function BarbecueCenterPOS() {
       <div className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-hidden">
         {/* LEFT PANEL: Top Booking Form + Cart Table + Footer */}
         <section className="flex w-full lg:w-[52%] xl:w-[50%] flex-col border-r border-slate-300 bg-white min-h-0">
-          {/* Top Booking Form Fields */}
-          <div className="shrink-0 border-b border-red-200 bg-red-50/40 p-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <div className="col-span-2 sm:col-span-2">
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Party Name (پارٹی نام)
-                </label>
-                <input
-                  type="text"
-                  value={partyName}
-                  onChange={(e) => setPartyName(e.target.value)}
-                  placeholder="پارٹی نام لکھیں"
+          {/* Compact Customer Details Trigger Bar — maximizes cart vertical space */}
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-red-200 bg-red-50/50 px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setShowCustomerModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#c00000] bg-[#c00000] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-red-800 cursor-pointer"
+            >
+              <UserRound className="h-3.5 w-3.5" />
+              <span>Customer Details</span>
+            </button>
+
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-1.5 text-[11px] min-w-0">
+              {partyName.trim() ? (
+                <span
                   dir="auto"
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-              </div>
-
-              <div className="col-span-2 sm:col-span-2">
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Mobile Number (موبائل نمبر)
-                </label>
-                <input
-                  type="text"
-                  value={mobileNumber}
-                  onChange={(e) => setMobileNumber(e.target.value)}
-                  placeholder="0300-0000000"
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Program (پروگرام)
-                </label>
-                <input
-                  type="text"
-                  value={program}
-                  onChange={(e) => setProgram(e.target.value)}
-                  placeholder="شادی / دعوت"
-                  dir="auto"
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Afrad (افراد)
-                </label>
-                <input
-                  type="text"
-                  value={afrad}
-                  onChange={(e) => setAfrad(e.target.value)}
-                  placeholder="مثلاً 200"
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Din (دن)
-                </label>
-                <input
-                  type="text"
-                  list="bbq-urdu-days"
-                  value={din}
-                  onChange={(e) => setDin(e.target.value)}
-                  placeholder="مثلاً اتوار"
-                  dir="auto"
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-                <datalist id="bbq-urdu-days">
-                  {URDU_DAY_SUGGESTIONS.map((d) => (
-                    <option key={d} value={d} />
-                  ))}
-                </datalist>
-              </div>
-
-              <div>
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Tareekh (تاریخ)
-                </label>
-                <input
-                  type="date"
-                  value={tareekh}
-                  onChange={(e) => setTareekh(e.target.value)}
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-              </div>
-
-              <div className="col-span-2 flex items-end gap-3 pb-0.5">
-                <label className="flex items-center gap-1.5 rounded border border-red-300 bg-white px-2 py-1 font-semibold text-[#c00000] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={eventBaraat}
-                    onChange={(e) => setEventBaraat(e.target.checked)}
-                    className="accent-[#c00000]"
-                  />
-                  <span style={{ fontFamily: URDU_FONT_FAMILY }}>بارات</span>
-                </label>
-                <label className="flex items-center gap-1.5 rounded border border-red-300 bg-white px-2 py-1 font-semibold text-[#c00000] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={eventWalima}
-                    onChange={(e) => setEventWalima(e.target.checked)}
-                    className="accent-[#c00000]"
-                  />
-                  <span style={{ fontFamily: URDU_FONT_FAMILY }}>ولیمہ</span>
-                </label>
-                <label className="flex items-center gap-1.5 rounded border border-red-300 bg-white px-2 py-1 font-semibold text-[#c00000] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={eventParty}
-                    onChange={(e) => setEventParty(e.target.checked)}
-                    className="accent-[#c00000]"
-                  />
-                  <span style={{ fontFamily: URDU_FONT_FAMILY }}>پارٹی</span>
-                </label>
-              </div>
-
-              <div className="col-span-2">
-                <label className="mb-0.5 block font-semibold text-[#c00000]">
-                  Bamaqam / Location (بمقام)
-                </label>
-                <input
-                  type="text"
-                  value={bamaqam}
-                  onChange={(e) => setBamaqam(e.target.value)}
-                  placeholder="ہال / گھر کا پتہ"
-                  dir="auto"
-                  className="w-full rounded border border-red-300 bg-white px-2 py-1 text-xs focus:border-[#c00000] focus:outline-none"
-                />
-              </div>
+                  className="truncate max-w-[160px] rounded-full bg-white border border-red-200 px-2.5 py-0.5 font-bold text-slate-800"
+                >
+                  {partyName.trim()}
+                </span>
+              ) : (
+                <span className="text-slate-500 font-medium">No customer details added</span>
+              )}
+              {mobileNumber.trim() && (
+                <span className="rounded-full bg-white border border-red-200 px-2 py-0.5 font-semibold text-slate-700">
+                  {mobileNumber.trim()}
+                </span>
+              )}
+              {eventBaraat && (
+                <span
+                  className="rounded-full bg-red-100 px-2 py-0.5 font-bold text-[#c00000]"
+                  style={{ fontFamily: URDU_FONT_FAMILY }}
+                >
+                  بارات
+                </span>
+              )}
+              {eventWalima && (
+                <span
+                  className="rounded-full bg-red-100 px-2 py-0.5 font-bold text-[#c00000]"
+                  style={{ fontFamily: URDU_FONT_FAMILY }}
+                >
+                  ولیمہ
+                </span>
+              )}
+              {eventParty && (
+                <span
+                  className="rounded-full bg-red-100 px-2 py-0.5 font-bold text-[#c00000]"
+                  style={{ fontFamily: URDU_FONT_FAMILY }}
+                >
+                  پارٹی
+                </span>
+              )}
             </div>
           </div>
 
@@ -588,7 +510,7 @@ export function BarbecueCenterPOS() {
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 z-10 bg-[#c00000] text-white">
                 <tr>
-                  <th className="w-10 px-2 py-2 text-center font-bold">Sr No</th>
+                  <th className="w-14 whitespace-nowrap px-2 py-2 text-center font-bold">Sr No</th>
                   <th className="px-2 py-2 text-right font-bold" dir="rtl">
                     Item Name (Urdu)
                   </th>
@@ -836,6 +758,208 @@ export function BarbecueCenterPOS() {
           </div>
         </section>
       </div>
+
+      {/* Customer / Booking Details Popup Modal */}
+      {showCustomerModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setShowCustomerModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl overflow-hidden rounded-xl border border-red-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-[#c00000] px-4 py-3 text-white">
+              <div className="flex items-center gap-2">
+                <UserRound className="h-4 w-4" />
+                <h2 className="text-sm font-extrabold">Customer Details (پارٹی تفصیلات)</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomerModal(false)}
+                className="rounded-lg p-1 hover:bg-white/20 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Party Name (پارٹی نام)
+                  </label>
+                  <input
+                    type="text"
+                    value={partyName}
+                    onChange={(e) => setPartyName(e.target.value)}
+                    placeholder="پارٹی نام لکھیں"
+                    dir="auto"
+                    autoFocus
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Mobile Number (موبائل نمبر)
+                  </label>
+                  <input
+                    type="text"
+                    value={mobileNumber}
+                    onChange={(e) => setMobileNumber(e.target.value)}
+                    placeholder="0300-0000000"
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Program (پروگرام)
+                  </label>
+                  <input
+                    type="text"
+                    value={program}
+                    onChange={(e) => setProgram(e.target.value)}
+                    placeholder="شادی / دعوت"
+                    dir="auto"
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Afrad (افراد)
+                  </label>
+                  <input
+                    type="text"
+                    value={afrad}
+                    onChange={(e) => setAfrad(e.target.value)}
+                    placeholder="مثلاً 200"
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Din (دن)
+                  </label>
+                  <input
+                    type="text"
+                    list="bbq-urdu-days"
+                    value={din}
+                    onChange={(e) => setDin(e.target.value)}
+                    placeholder="مثلاً اتوار"
+                    dir="auto"
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                  <datalist id="bbq-urdu-days">
+                    {URDU_DAY_SUGGESTIONS.map((d) => (
+                      <option key={d} value={d} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Tareekh (تاریخ)
+                  </label>
+                  <input
+                    type="date"
+                    value={tareekh}
+                    onChange={(e) => setTareekh(e.target.value)}
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Event Type (تقریب کی قسم)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50/40 px-4 py-2 font-bold text-[#c00000] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={eventBaraat}
+                        onChange={(e) => setEventBaraat(e.target.checked)}
+                        className="h-4 w-4 accent-[#c00000]"
+                      />
+                      <span className="text-sm" style={{ fontFamily: URDU_FONT_FAMILY }}>
+                        بارات
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50/40 px-4 py-2 font-bold text-[#c00000] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={eventWalima}
+                        onChange={(e) => setEventWalima(e.target.checked)}
+                        className="h-4 w-4 accent-[#c00000]"
+                      />
+                      <span className="text-sm" style={{ fontFamily: URDU_FONT_FAMILY }}>
+                        ولیمہ
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50/40 px-4 py-2 font-bold text-[#c00000] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={eventParty}
+                        onChange={(e) => setEventParty(e.target.checked)}
+                        className="h-4 w-4 accent-[#c00000]"
+                      />
+                      <span className="text-sm" style={{ fontFamily: URDU_FONT_FAMILY }}>
+                        پارٹی
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-bold text-[#c00000]">
+                    Bamaqam / Location (بمقام)
+                  </label>
+                  <input
+                    type="text"
+                    value={bamaqam}
+                    onChange={(e) => setBamaqam(e.target.value)}
+                    placeholder="ہال / گھر کا پتہ"
+                    dir="auto"
+                    className="w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm focus:border-[#c00000] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartyName('');
+                    setMobileNumber('');
+                    setProgram('');
+                    setAfrad('');
+                    setDin('');
+                    setTareekh(todayIsoDate());
+                    setEventBaraat(false);
+                    setEventWalima(false);
+                    setEventParty(false);
+                    setBamaqam('');
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Clear Details
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomerModal(false)}
+                  className="rounded-lg bg-[#c00000] px-5 py-2 text-xs font-extrabold text-white shadow hover:bg-red-800 cursor-pointer"
+                >
+                  Save & Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Inline A4 Bill Preview Modal */}
       {previewOrder && (
