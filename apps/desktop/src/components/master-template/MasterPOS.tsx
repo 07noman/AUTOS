@@ -45,6 +45,8 @@ import { AccountActionsPage } from "@/features/account-actions/AccountActionsPag
 import { PasscodeLock } from "@/components/PasscodeLock";
 import { getAppSettings, isModuleUnlocked, getHiddenModulesSync } from "@/lib/app-settings";
 import { BUSINESS_TYPES, resolveBusinessType, type BusinessTypeKey } from "@/lib/businessTypes";
+import { useBarbecueCenterFlag } from "@/features/barbecue-center/useBarbecueCenterFlag";
+import { BarbecueCenterPOS } from "@/features/barbecue-center/BarbecueCenterPOS";
 
 type Category = {
   id: string;
@@ -73,7 +75,7 @@ interface MasterPOSProps {
   businessType?: BusinessTypeKey | string;
 }
 
-export function MasterPOS({ businessType: propType }: MasterPOSProps) {
+function MasterPOSInner({ businessType: propType }: MasterPOSProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -930,6 +932,21 @@ export function MasterPOS({ businessType: propType }: MasterPOSProps) {
       )}
     </div>
   );
+}
+
+export function MasterPOS(props: MasterPOSProps) {
+  const { isBarbecueCenter, isTargetEmail, isChecking } = useBarbecueCenterFlag();
+  if (isTargetEmail && isChecking) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-100 text-sm font-semibold text-slate-600">
+        Loading POS...
+      </div>
+    );
+  }
+  if (isBarbecueCenter) {
+    return <BarbecueCenterPOS />;
+  }
+  return <MasterPOSInner {...props} />;
 }
 
 export default MasterPOS;

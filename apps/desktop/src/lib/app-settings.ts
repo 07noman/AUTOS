@@ -6,8 +6,32 @@ export interface AppSettings {
   master_passcode?: string | null;
   is_passcode_enabled: boolean;
   hidden_modules: string[];
+  custom_bill_enabled?: number;
   created_at?: string;
   updated_at?: string;
+}
+
+/**
+ * Fetches custom_bill_enabled ONLY when explicitly requested (e.g. for BBQ account check).
+ * Defaults to 0 on any missing column, error, or non-configured state.
+ */
+export async function getCustomBillEnabledForCurrentUser(): Promise<number> {
+  const userId = await getCurrentUserId();
+  if (!userId || !isSupabaseConfigured()) return 0;
+
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('custom_bill_enabled')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error || !data) return 0;
+    const raw = (data as { custom_bill_enabled?: number | boolean | null }).custom_bill_enabled;
+    return raw === 1 || raw === true ? 1 : 0;
+  } catch {
+    return 0;
+  }
 }
 
 // NOTE: LOCAL_STORAGE_KEY is intentionally a function so each user gets

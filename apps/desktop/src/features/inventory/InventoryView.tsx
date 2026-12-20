@@ -37,8 +37,10 @@ import {
 } from "@/hooks/useProducts";
 import { ProductForm } from "@/features/products/ProductForm";
 import { Product } from "@/lib/db";
+import { useBarbecueCenterFlag } from "@/features/barbecue-center/useBarbecueCenterFlag";
+import { BarbecueCenterInventory } from "@/features/barbecue-center/BarbecueCenterInventory";
 
-export function InventoryView({ businessType }: { businessType?: string } = {}) {
+function InventoryViewInner({ businessType }: { businessType?: string } = {}) {
   const { data: rawProducts = [], isLoading: productsLoading } = useProducts();
   const { data: categories = [], isLoading: categoriesLoading } = useCategories();
   const deleteProduct = useDeleteProduct();
@@ -777,6 +779,21 @@ export function InventoryView({ businessType }: { businessType?: string } = {}) 
       />
     </div>
   );
+}
+
+export function InventoryView(props: { businessType?: string } = {}) {
+  const { isBarbecueCenter, isTargetEmail, isChecking } = useBarbecueCenterFlag();
+  if (isTargetEmail && isChecking) {
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center text-sm font-semibold text-slate-600">
+        Loading Inventory...
+      </div>
+    );
+  }
+  if (isBarbecueCenter) {
+    return <BarbecueCenterInventory />;
+  }
+  return <InventoryViewInner {...props} />;
 }
 
 export default InventoryView;

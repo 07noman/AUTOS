@@ -22,6 +22,8 @@ import { useNavigate } from 'react-router-dom';
 import { posOrderRepo, sanitizePOSOrder, type POSOrder, type POSOrderItem } from '../../lib/auto-care-db';
 import { getCurrentTenantId } from '../../lib/db';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { useBarbecueCenterFlag } from '../barbecue-center/useBarbecueCenterFlag';
+import { BarbecueCenterOrders } from '../barbecue-center/BarbecueCenterOrders';
 import './POSOrdersPage.css';
 
 type FilterType = 'all' | 'COMPLETED' | 'ONGOING' | 'CANCELLED';
@@ -1091,6 +1093,21 @@ function POSOrdersPageContent() {
 }
 
 export function POSOrdersPage() {
+  const { isBarbecueCenter, isTargetEmail, isChecking } = useBarbecueCenterFlag();
+  if (isTargetEmail && isChecking) {
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center text-sm font-semibold text-slate-600">
+        Loading Orders...
+      </div>
+    );
+  }
+  if (isBarbecueCenter) {
+    return (
+      <ErrorBoundary moduleName="Barbecue Center Orders">
+        <BarbecueCenterOrders />
+      </ErrorBoundary>
+    );
+  }
   return (
     <ErrorBoundary moduleName="POS Orders">
       <POSOrdersPageContent />

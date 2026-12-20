@@ -46,6 +46,8 @@ import UserMenu from "../../components/UserMenu";
 import { AccountActionsPage } from "@/features/account-actions/AccountActionsPage";
 import { PasscodeLock } from "@/components/PasscodeLock";
 import { getAppSettings, isModuleUnlocked, getHiddenModulesSync } from "@/lib/app-settings";
+import { useBarbecueCenterFlag } from "@/features/barbecue-center/useBarbecueCenterFlag";
+import { BarbecueCenterPOS } from "@/features/barbecue-center/BarbecueCenterPOS";
 
 type Category = {
   id: string;
@@ -74,7 +76,7 @@ type CartItem = Product & {
 // NOTE: All products and categories come exclusively from the live Supabase database.
 // No hardcoded/mock data — see allPosProducts and posCategories computed below.
 
-export function AutoCarePOS() {
+function AutoCarePOSInner() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, logout } = useAuth();
@@ -1477,6 +1479,21 @@ export function AutoCarePOS() {
 
     </div>
   );
+}
+
+export function AutoCarePOS() {
+  const { isBarbecueCenter, isTargetEmail, isChecking } = useBarbecueCenterFlag();
+  if (isTargetEmail && isChecking) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-100 text-sm font-semibold text-slate-600">
+        Loading POS...
+      </div>
+    );
+  }
+  if (isBarbecueCenter) {
+    return <BarbecueCenterPOS />;
+  }
+  return <AutoCarePOSInner />;
 }
 
 export default AutoCarePOS;
