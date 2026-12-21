@@ -8,7 +8,6 @@
 
 import React, { useState } from 'react';
 import {
-  BARBECUE_CENTER_ITEMS,
   BARBECUE_CENTER_META,
   URDU_FONT_FAMILY,
   type BarbecueOrderPayload,
@@ -187,45 +186,35 @@ export function generateBarbecueCenterA4Html(
     }
   }
 
-  // Always render all 16 hardcoded rows in exact order with exact Urdu names
-  const defaultNames = new Set(BARBECUE_CENTER_ITEMS.map((i) => i.name_urdu));
-  const defaultRowsHtml = BARBECUE_CENTER_ITEMS.map((item) => {
-    const sold = soldMap.get(item.name_urdu);
-    const hasSale = sold && sold.weight_kg > 0;
-    const weightText = hasSale ? `${fmtWeight(sold.weight_kg)} کلو` : '';
-    const rateText = hasSale ? `${fmtAmount(sold.rate)} روپے` : '';
-    const amountText = hasSale ? fmtAmount(sold.amount) : '';
+  // Render ONLY selected items (weight_kg > 0), numbered sequentially 1, 2, 3...
+  const selectedRows = Array.from(soldMap.entries()).filter(
+    ([, sold]) => sold.weight_kg > 0
+  );
 
-    return `
+  const rowsHtml =
+    selectedRows.length === 0
+      ? `
       <tr>
-        <td class="col-sr">${item.id}</td>
-        <td class="col-item">${escapeHtml(item.name_urdu)}</td>
+        <td colspan="5" class="empty-row">کوئی آئٹم منتخب نہیں کیا گیا</td>
+      </tr>
+    `
+      : selectedRows
+          .map(([nameUrdu, sold], idx) => {
+            const weightText = `${fmtWeight(sold.weight_kg)} کلو`;
+            const rateText = `${fmtAmount(sold.rate)} روپے`;
+            const amountText = fmtAmount(sold.amount);
+
+            return `
+      <tr>
+        <td class="col-sr">${idx + 1}</td>
+        <td class="col-item">${escapeHtml(nameUrdu)}</td>
         <td class="col-weight">${escapeHtml(weightText)}</td>
         <td class="col-rate">${escapeHtml(rateText)}</td>
         <td class="col-amount">${escapeHtml(amountText)}</td>
       </tr>
     `;
-  }).join('');
-
-  // Append any newly added custom items sold in this order right after row 16
-  let extraSr = BARBECUE_CENTER_ITEMS.length;
-  const customRowsHtml = Array.from(soldMap.entries())
-    .filter(([nameUrdu, sold]) => !defaultNames.has(nameUrdu) && sold.weight_kg > 0)
-    .map(([nameUrdu, sold]) => {
-      extraSr += 1;
-      return `
-      <tr>
-        <td class="col-sr">${extraSr}</td>
-        <td class="col-item">${escapeHtml(nameUrdu)}</td>
-        <td class="col-weight">${escapeHtml(`${fmtWeight(sold.weight_kg)} کلو`)}</td>
-        <td class="col-rate">${escapeHtml(`${fmtAmount(sold.rate)} روپے`)}</td>
-        <td class="col-amount">${escapeHtml(fmtAmount(sold.amount))}</td>
-      </tr>
-    `;
-    })
-    .join('');
-
-  const rowsHtml = defaultRowsHtml + customRowsHtml;
+          })
+          .join('');
 
   const ev = order.event || {
     partyName: '',
@@ -616,6 +605,49 @@ export function generateBarbecueCenterA4Html(
       line-height: 1.9;
     }
 
+    /* ── Empty Selected Items Row ── */
+    .empty-row {
+      color: #8b0000;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 14px !important;
+      text-align: center;
+    }
+
+    /* ── Signature Section (Approved & Checked by / Signature) ── */
+    .signature-section {
+      display: flex;
+      flex-direction: row;
+      direction: ltr;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 28px;
+      margin: 22px 4px 12px;
+      font-family: 'Arial', Helvetica, sans-serif;
+      color: #c00000;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .signature-box {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .signature-line {
+      border-bottom: 1.8px solid #c00000;
+      height: 28px;
+      width: 100%;
+    }
+
+    .signature-label {
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #c00000;
+    }
+
     @media print {
       html, body {
         width: ${sizeOpt.bodyWidth};
@@ -707,7 +739,7 @@ export function generateBarbecueCenterA4Html(
       </div>
     </div>
 
-    <!-- 16-ROW ITEMS TABLE -->
+    <!-- SELECTED ITEMS TABLE (ONLY CHOSEN ITEMS) -->
     <table class="items-table">
       <thead>
         <tr>
@@ -744,6 +776,18 @@ export function generateBarbecueCenterA4Html(
         </tr>
       </tbody>
     </table>
+
+    <!-- SIGNATURE SECTION -->
+    <div class="signature-section">
+      <div class="signature-box">
+        <div class="signature-line"></div>
+        <div class="signature-label">Approved &amp; Checked by</div>
+      </div>
+      <div class="signature-box">
+        <div class="signature-line"></div>
+        <div class="signature-label">Signature</div>
+      </div>
+    </div>
 
     <!-- FOOTER NOTE -->
     <div class="footer-note-box">
