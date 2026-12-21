@@ -21,8 +21,8 @@ import { BrowserRouter } from 'react-router-dom';
 import App from '@/App';
 import '@/index.css';
 
-// Deployment trigger v0.2.3: Vehicle history legacy fallback, multi-device order sync, and crash recovery
-const APP_BUILD_VERSION = '2026.12.16-v0.2.3';
+// Deployment trigger v0.2.4: Force fresh Vercel web build for BBQ Center (cost/sale pricing, old inventory layout, exact profit reports, print page size selector)
+const APP_BUILD_VERSION = '2026.12.22-v0.2.4';
 
 // Version check & outdated localStorage cache cleanup (safe: never touches auth or local SQL data)
 if (typeof window !== 'undefined') {

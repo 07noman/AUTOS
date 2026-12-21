@@ -1,7 +1,7 @@
 // GENX Cloud POS — Offline Service Worker
 // Hybrid PWA System: Cache-First for static assets, Network-First for API calls
 
-const CACHE_NAME = 'genx-pos-cache-v2';
+const CACHE_NAME = 'genx-pos-cache-v3';
 
 const APP_SHELL = [
   '/',
