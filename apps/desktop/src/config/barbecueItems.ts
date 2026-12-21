@@ -80,6 +80,8 @@ export interface BarbecueOrderLineItem {
   weight_kg: number;
   rate: number;
   amount: number;
+  cost_price?: number;
+  cost_amount?: number;
 }
 
 export interface BarbecueOrderPayload {

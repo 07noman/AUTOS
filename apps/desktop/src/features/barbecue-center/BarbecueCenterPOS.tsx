@@ -28,6 +28,7 @@ import {
   RotateCcw,
   User as UserRound,
   X,
+  BarChart3,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
@@ -48,16 +49,14 @@ import {
   deductBarbecueInventoryAfterSale,
   type BarbecueInventoryRow,
 } from '@/lib/barbecueCenterInventory';
-import {
-  BarbecueCenterA4Preview,
-  printBarbecueCenterA4Bill,
-} from './BarbecueCenterA4Bill';
+import { BarbecueCenterA4Preview } from './BarbecueCenterA4Bill';
 
 interface BbqCartRow {
   id: number;
   name_urdu: string;
   weight_kg: number;
   rate: number;
+  cost_price: number;
 }
 
 const URDU_DAY_SUGGESTIONS = ['پیر', 'منگل', 'بدھ', 'جمعرات', 'جمعہ', 'ہفتہ', 'اتوار'];
@@ -86,8 +85,10 @@ export function BarbecueCenterPOS() {
   // Search filter (Urdu text match only)
   const [search, setSearch] = useState('');
 
-  // Inventory map keyed strictly by item_name_urdu
+  // Inventory rows keyed strictly by item_name_urdu (includes 16 defaults + custom added items)
+  const [inventoryRows, setInventoryRows] = useState<BarbecueInventoryRow[]>([]);
   const [inventoryMap, setInventoryMap] = useState<Map<string, number>>(new Map());
+  const [costMap, setCostMap] = useState<Map<string, number>>(new Map());
   const [loadingInv, setLoadingInv] = useState(false);
 
   // Cart rows (each row maps to one of the 16 hardcoded items)
@@ -122,11 +123,15 @@ export function BarbecueCenterPOS() {
     setLoadingInv(true);
     try {
       const rows: BarbecueInventoryRow[] = await listBarbecueInventory(user.email);
-      const next = new Map<string, number>();
+      setInventoryRows(rows);
+      const nextQty = new Map<string, number>();
+      const nextCost = new Map<string, number>();
       for (const r of rows) {
-        next.set(r.item_name_urdu, Number(r.qty_kg) || 0);
+        nextQty.set(r.item_name_urdu, Number(r.qty_kg) || 0);
+        nextCost.set(r.item_name_urdu, Number(r.cost_price) || 0);
       }
-      setInventoryMap(next);
+      setInventoryMap(nextQty);
+      setCostMap(nextCost);
     } catch (err) {
       console.error('[BarbecueCenterPOS] Failed to load inventory:', err);
     } finally {
@@ -138,11 +143,32 @@ export function BarbecueCenterPOS() {
     void loadInventory();
   }, [user?.email]);
 
+  // Dynamic POS catalog: 16 hardcoded defaults (with DB sale_price/cost_price) + any custom added items
+  const catalogItems = useMemo(() => {
+    if (inventoryRows.length === 0) {
+      return BARBECUE_CENTER_ITEMS.map((item) => ({
+        id: item.id,
+        name_urdu: item.name_urdu,
+        rate: item.rate,
+        cost_price: 0,
+      }));
+    }
+    return inventoryRows.map((row, idx) => {
+      const hardcoded = BARBECUE_CENTER_ITEMS.find((i) => i.name_urdu === row.item_name_urdu);
+      return {
+        id: hardcoded ? hardcoded.id : idx + 1,
+        name_urdu: row.item_name_urdu,
+        rate: Number(row.sale_price ?? (hardcoded ? hardcoded.rate : 0)),
+        cost_price: Number(row.cost_price) || 0,
+      };
+    });
+  }, [inventoryRows]);
+
   const filteredItems = useMemo(() => {
     const q = search.trim();
-    if (!q) return BARBECUE_CENTER_ITEMS;
-    return BARBECUE_CENTER_ITEMS.filter((item) => item.name_urdu.includes(q));
-  }, [search]);
+    if (!q) return catalogItems;
+    return catalogItems.filter((item) => item.name_urdu.includes(q));
+  }, [search, catalogItems]);
 
   const totalAmount = useMemo(() => {
     return cart.reduce((sum, row) => sum + (Number(row.weight_kg) || 0) * (Number(row.rate) || 0), 0);
@@ -164,7 +190,7 @@ export function BarbecueCenterPOS() {
     return list;
   }, [cart, inventoryMap]);
 
-  const handleAddItem = (item: BarbecueCenterItem) => {
+  const handleAddItem = (item: BarbecueCenterItem & { cost_price?: number }) => {
     setCart((prev) => {
       const idx = prev.findIndex((r) => r.name_urdu === item.name_urdu);
       if (idx >= 0) {
@@ -182,6 +208,7 @@ export function BarbecueCenterPOS() {
           name_urdu: item.name_urdu,
           weight_kg: 1,
           rate: item.rate,
+          cost_price: Number(item.cost_price ?? costMap.get(item.name_urdu) ?? 0),
         },
       ];
     });
@@ -211,12 +238,15 @@ export function BarbecueCenterPOS() {
       .map((r) => {
         const wt = Number(r.weight_kg) || 0;
         const rate = Number(r.rate) || 0;
+        const costPrice = Number(r.cost_price ?? costMap.get(r.name_urdu) ?? 0);
         return {
           id: r.id,
           name_urdu: r.name_urdu,
           weight_kg: wt,
           rate,
           amount: Number((wt * rate).toFixed(2)),
+          cost_price: costPrice,
+          cost_amount: Number((wt * costPrice).toFixed(2)),
         };
       });
 
@@ -330,12 +360,12 @@ export function BarbecueCenterPOS() {
         stockNote = ' (Order saved; inventory update skipped.)';
       }
 
-      // 3. Print exact Red A4 bill
-      printBarbecueCenterA4Bill(printablePayload);
+      // 3. Open Bill Preview modal (DO NOT auto-print A4 — let user choose page size first)
+      setPreviewOrder(printablePayload);
 
       setStatusBanner({
         type: stockNote.includes('Stock Low') || stockNote.includes('warning') ? 'warning' : 'success',
-        text: `Order #${String(savedOrder.orderNumber).padStart(4, '0')} saved & A4 bill sent to print!${stockNote}`,
+        text: `Order #${String(savedOrder.orderNumber).padStart(4, '0')} saved! Select page size and print from preview.${stockNote}`,
       });
 
       // Reset cart for next party order while preserving feedback banner
@@ -357,6 +387,9 @@ export function BarbecueCenterPOS() {
   const ordersPath = location.pathname.startsWith('/auto-care')
     ? '/auto-care/orders'
     : '/business/restaurant/orders';
+  const reportsPath = location.pathname.startsWith('/auto-care')
+    ? '/auto-care/reports'
+    : '/business/restaurant/reports';
   const launcherPath = location.pathname.startsWith('/auto-care')
     ? '/auto-care'
     : '/business/restaurant';
@@ -395,6 +428,14 @@ export function BarbecueCenterPOS() {
           >
             <Receipt className="h-3.5 w-3.5 text-emerald-300" />
             <span>Orders</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(reportsPath)}
+            className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+          >
+            <BarChart3 className="h-3.5 w-3.5 text-sky-300" />
+            <span>Reports</span>
           </button>
           <button
             type="button"
@@ -657,7 +698,7 @@ export function BarbecueCenterPOS() {
                 className="flex items-center justify-center gap-1.5 rounded-lg border border-[#c00000] bg-white px-3 py-2.5 text-xs font-bold text-[#c00000] hover:bg-red-50 disabled:opacity-50 cursor-pointer"
               >
                 <Eye className="h-4 w-4" />
-                <span>Preview A4</span>
+                <span>Preview Bill</span>
               </button>
 
               <button
@@ -667,7 +708,7 @@ export function BarbecueCenterPOS() {
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#c00000] px-4 py-2.5 text-sm font-extrabold text-white shadow hover:bg-red-800 disabled:opacity-50 cursor-pointer"
               >
                 <Printer className="h-4 w-4" />
-                <span>{isSaving ? 'Saving...' : 'Complete Order & Print Red A4 Bill'}</span>
+                <span>{isSaving ? 'Saving...' : 'Complete Order & Select Print Size'}</span>
               </button>
             </div>
           </div>

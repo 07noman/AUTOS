@@ -29,10 +29,12 @@ import { posOrderRepo, type POSOrder, type POSOrderItem } from '@/lib/auto-care-
 import { productRepo, getCurrentTenantId } from '@/lib/db';
 import { expenseRepo, type Expense } from '@/lib/expenses-repo';
 import type { Product } from '@genx/types/domain/product';
+import { useBarbecueCenterFlag } from '../barbecue-center/useBarbecueCenterFlag';
+import { BarbecueCenterReports } from '../barbecue-center/BarbecueCenterReports';
 
 type DateRangeType = 'today' | 'yesterday' | '7days' | 'month' | 'year' | 'all';
 
-export function AutoCareReportsPage() {
+function AutoCareReportsPageInner() {
   const navigate = useNavigate();
   const [orders, setOrders] = useState<POSOrder[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -1207,6 +1209,21 @@ export function AutoCareReportsPage() {
       )}
     </div>
   );
+}
+
+export function AutoCareReportsPage() {
+  const { isBarbecueCenter, isTargetEmail, isChecking } = useBarbecueCenterFlag();
+  if (isTargetEmail && isChecking) {
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center text-sm font-semibold text-slate-600">
+        Loading Reports...
+      </div>
+    );
+  }
+  if (isBarbecueCenter) {
+    return <BarbecueCenterReports />;
+  }
+  return <AutoCareReportsPageInner />;
 }
 
 export default AutoCareReportsPage;

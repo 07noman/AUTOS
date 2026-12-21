@@ -14,10 +14,7 @@ import {
   parseBarbecueOrderNotes,
   type BarbecueOrderPayload,
 } from '@/config/barbecueItems';
-import {
-  BarbecueCenterA4Preview,
-  printBarbecueCenterA4Bill,
-} from './BarbecueCenterA4Bill';
+import { BarbecueCenterA4Preview } from './BarbecueCenterA4Bill';
 
 function fmtMoney(n: number): string {
   const val = Number(n || 0);
@@ -212,11 +209,11 @@ export function BarbecueCenterOrders() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => printBarbecueCenterA4Bill(payload)}
+                            onClick={() => setPreviewOrder(payload)}
                             className="inline-flex items-center gap-1 rounded bg-[#c00000] px-2 py-1 text-[11px] font-bold text-white hover:bg-red-800 cursor-pointer"
                           >
                             <Printer className="h-3 w-3" />
-                            <span>Print A4</span>
+                            <span>Print Bill</span>
                           </button>
                         </div>
                       </td>

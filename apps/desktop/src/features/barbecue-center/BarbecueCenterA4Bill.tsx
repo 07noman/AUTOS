@@ -6,13 +6,117 @@
  * Used ONLY when user.email === 'brbarbequecenter@gmail.com' AND custom_bill_enabled === 1.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BARBECUE_CENTER_ITEMS,
   BARBECUE_CENTER_META,
   URDU_FONT_FAMILY,
   type BarbecueOrderPayload,
 } from '@/config/barbecueItems';
+
+export type BarbecueBillPageSize = 'A4' | 'A5' | 'Letter' | 'Legal' | '80mm' | '58mm';
+
+export interface BarbecuePageSizeOption {
+  id: BarbecueBillPageSize;
+  label: string;
+  pageCssSize: string;
+  marginMm: string;
+  bodyWidth: string;
+  maxWidth: string;
+  scale: number;
+  previewHint: string;
+}
+
+export const BARBECUE_PAGE_SIZES: readonly BarbecuePageSizeOption[] = [
+  {
+    id: 'A4',
+    label: 'A4 (210×297 mm)',
+    pageCssSize: 'A4 portrait',
+    marginMm: '8mm',
+    bodyWidth: '210mm',
+    maxWidth: '194mm',
+    scale: 1,
+    previewHint: 'Full A4 sheet',
+  },
+  {
+    id: 'A5',
+    label: 'A5 (148×210 mm)',
+    pageCssSize: 'A5 portrait',
+    marginMm: '5mm',
+    bodyWidth: '148mm',
+    maxWidth: '138mm',
+    scale: 0.71,
+    previewHint: 'Half-sheet A5',
+  },
+  {
+    id: 'Letter',
+    label: 'Letter (8.5×11 in)',
+    pageCssSize: 'letter portrait',
+    marginMm: '8mm',
+    bodyWidth: '215.9mm',
+    maxWidth: '199mm',
+    scale: 0.96,
+    previewHint: 'US Letter sheet',
+  },
+  {
+    id: 'Legal',
+    label: 'Legal (8.5×14 in)',
+    pageCssSize: 'legal portrait',
+    marginMm: '8mm',
+    bodyWidth: '215.9mm',
+    maxWidth: '199mm',
+    scale: 1,
+    previewHint: 'Tall Legal sheet',
+  },
+  {
+    id: '80mm',
+    label: 'Thermal 80mm',
+    pageCssSize: '80mm auto',
+    marginMm: '2mm',
+    bodyWidth: '80mm',
+    maxWidth: '76mm',
+    scale: 0.39,
+    previewHint: '80mm roll receipt',
+  },
+  {
+    id: '58mm',
+    label: 'Thermal 58mm',
+    pageCssSize: '58mm auto',
+    marginMm: '1.5mm',
+    bodyWidth: '58mm',
+    maxWidth: '55mm',
+    scale: 0.28,
+    previewHint: '58mm roll receipt',
+  },
+] as const;
+
+const PAGE_SIZE_STORAGE_KEY = 'genx:bbq_bill_page_size';
+
+export function getSavedBarbecuePageSize(): BarbecueBillPageSize {
+  if (typeof window === 'undefined') return 'A4';
+  try {
+    const saved = localStorage.getItem(PAGE_SIZE_STORAGE_KEY) as BarbecueBillPageSize | null;
+    if (saved && BARBECUE_PAGE_SIZES.some((o) => o.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'A4';
+}
+
+export function saveBarbecuePageSize(size: BarbecueBillPageSize): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(PAGE_SIZE_STORAGE_KEY, size);
+  } catch {
+    // ignore
+  }
+}
+
+export function getBarbecuePageSizeOption(size: BarbecueBillPageSize): BarbecuePageSizeOption {
+  return BARBECUE_PAGE_SIZES.find((o) => o.id === size) ?? BARBECUE_PAGE_SIZES[0];
+}
 
 function escapeHtml(raw: string | number | null | undefined): string {
   const s = String(raw ?? '');
@@ -60,9 +164,14 @@ export function getBRLogoSvg(width = 165, height = 86): string {
 }
 
 /**
- * Generates standalone self-contained HTML for exact A4 printing.
+ * Generates standalone self-contained HTML for printing in the user-selected page size.
  */
-export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): string {
+export function generateBarbecueCenterA4Html(
+  order: BarbecueOrderPayload,
+  pageSize: BarbecueBillPageSize = 'A4'
+): string {
+  const sizeOpt = getBarbecuePageSizeOption(pageSize);
+  const zoomCss = sizeOpt.scale !== 1 ? `zoom: ${sizeOpt.scale};` : '';
   const soldMap = new Map<string, { weight_kg: number; rate: number; amount: number }>();
   for (const item of order.items || []) {
     const existing = soldMap.get(item.name_urdu);
@@ -78,8 +187,9 @@ export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): strin
     }
   }
 
-  // Always render all 16 rows in exact hardcoded order with exact Urdu names
-  const rowsHtml = BARBECUE_CENTER_ITEMS.map((item) => {
+  // Always render all 16 hardcoded rows in exact order with exact Urdu names
+  const defaultNames = new Set(BARBECUE_CENTER_ITEMS.map((i) => i.name_urdu));
+  const defaultRowsHtml = BARBECUE_CENTER_ITEMS.map((item) => {
     const sold = soldMap.get(item.name_urdu);
     const hasSale = sold && sold.weight_kg > 0;
     const weightText = hasSale ? `${fmtWeight(sold.weight_kg)} کلو` : '';
@@ -96,6 +206,26 @@ export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): strin
       </tr>
     `;
   }).join('');
+
+  // Append any newly added custom items sold in this order right after row 16
+  let extraSr = BARBECUE_CENTER_ITEMS.length;
+  const customRowsHtml = Array.from(soldMap.entries())
+    .filter(([nameUrdu, sold]) => !defaultNames.has(nameUrdu) && sold.weight_kg > 0)
+    .map(([nameUrdu, sold]) => {
+      extraSr += 1;
+      return `
+      <tr>
+        <td class="col-sr">${extraSr}</td>
+        <td class="col-item">${escapeHtml(nameUrdu)}</td>
+        <td class="col-weight">${escapeHtml(`${fmtWeight(sold.weight_kg)} کلو`)}</td>
+        <td class="col-rate">${escapeHtml(`${fmtAmount(sold.rate)} روپے`)}</td>
+        <td class="col-amount">${escapeHtml(fmtAmount(sold.amount))}</td>
+      </tr>
+    `;
+    })
+    .join('');
+
+  const rowsHtml = defaultRowsHtml + customRowsHtml;
 
   const ev = order.event || {
     partyName: '',
@@ -124,14 +254,14 @@ export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): strin
 <html lang="ur" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <title>BABU RAJPUT BAR BQ CENTER - A4 Bill ${order.orderNumber ? `#${escapeHtml(order.orderNumber)}` : ''}</title>
+  <title>BABU RAJPUT BAR BQ CENTER - ${escapeHtml(pageSize)} Bill ${order.orderNumber ? `#${escapeHtml(order.orderNumber)}` : ''}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap" rel="stylesheet" />
   <style>
     @page {
-      size: A4 portrait;
-      margin: 8mm;
+      size: ${sizeOpt.pageCssSize};
+      margin: ${sizeOpt.marginMm};
     }
 
     * {
@@ -150,13 +280,14 @@ export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): strin
     }
 
     .bill-sheet {
-      width: 100%;
-      max-width: 194mm;
+      width: 194mm;
+      max-width: none;
       margin: 0 auto;
       padding: 4mm 3mm 3mm;
       direction: rtl;
       background: #fff;
       color: #c00000;
+      ${zoomCss}
     }
 
     /* ── Header (visual matches image: BR logo left, title right) ── */
@@ -487,14 +618,17 @@ export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): strin
 
     @media print {
       html, body {
-        width: 210mm;
+        width: ${sizeOpt.bodyWidth};
       }
       .no-print {
         display: none !important;
       }
       .bill-sheet {
         padding: 0;
+        margin: 0 auto;
+        width: 194mm;
         max-width: none;
+        ${zoomCss}
       }
     }
   </style>
@@ -621,12 +755,16 @@ export function generateBarbecueCenterA4Html(order: BarbecueOrderPayload): strin
 }
 
 /**
- * Opens an isolated print iframe (with popup fallback) to print the exact Red A4 bill.
+ * Opens an isolated print popup (with iframe fallback) to print the Red bill
+ * using the user's chosen page size.
  */
-export function printBarbecueCenterA4Bill(order: BarbecueOrderPayload): void {
-  const html = generateBarbecueCenterA4Html(order);
+export function printBarbecueCenterA4Bill(
+  order: BarbecueOrderPayload,
+  pageSize: BarbecueBillPageSize = getSavedBarbecuePageSize()
+): void {
+  const html = generateBarbecueCenterA4Html(order, pageSize);
 
-  // Use popup window first for reliable A4 print preview across browsers
+  // Use popup window first for reliable print preview across browsers
   const printWin = window.open('', '_blank', 'width=900,height=1050');
   if (printWin) {
     printWin.document.open();
@@ -686,28 +824,48 @@ export function printBarbecueCenterA4Bill(order: BarbecueOrderPayload): void {
 }
 
 /**
- * Optional inline preview component for viewing the A4 bill inside the app before printing.
+ * Preview & Print modal — user selects page size first, then clicks Print.
+ * Never auto-prints A4 without user confirmation.
  */
 export const BarbecueCenterA4Preview: React.FC<{
   order: BarbecueOrderPayload;
   onClose?: () => void;
 }> = ({ order, onClose }) => {
-  const html = generateBarbecueCenterA4Html(order);
+  const [pageSize, setPageSize] = useState<BarbecueBillPageSize>(() =>
+    getSavedBarbecuePageSize()
+  );
+
+  const handleSizeChange = (next: BarbecueBillPageSize) => {
+    setPageSize(next);
+    saveBarbecuePageSize(next);
+  };
+
+  const selectedOpt = getBarbecuePageSizeOption(pageSize);
+  const html = generateBarbecueCenterA4Html(order, pageSize);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-      <div className="flex max-h-[95vh] w-full max-w-[900px] flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b bg-[#c00000] px-4 py-3 text-white">
-          <span className="font-bold text-sm">
-            A4 Bill Preview — BABU RAJPUT BAR BQ CENTER
-          </span>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-4">
+      <div className="flex max-h-[95vh] w-full max-w-[960px] flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+        {/* Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-[#c00000] px-4 py-3 text-white">
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-sm">
+              Bill Preview — BABU RAJPUT BAR BQ CENTER
+            </span>
+            {order.orderNumber != null && (
+              <span className="rounded bg-white/20 px-2 py-0.5 text-[11px] font-bold">
+                #{String(order.orderNumber).padStart(4, '0')}
+              </span>
+            )}
+          </div>
+
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => printBarbecueCenterA4Bill(order)}
-              className="rounded-lg bg-white px-4 py-1.5 text-xs font-bold text-[#c00000] hover:bg-red-50 cursor-pointer"
+              onClick={() => printBarbecueCenterA4Bill(order, pageSize)}
+              className="rounded-lg bg-white px-4 py-1.5 text-xs font-extrabold text-[#c00000] shadow hover:bg-red-50 cursor-pointer"
             >
-              Print A4 Bill
+              Print ({pageSize})
             </button>
             {onClose && (
               <button
@@ -720,10 +878,39 @@ export const BarbecueCenterA4Preview: React.FC<{
             )}
           </div>
         </div>
+
+        {/* Page Size Selector Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-xs font-bold text-[#c00000]">
+              Select Page Size:
+            </span>
+            {BARBECUE_PAGE_SIZES.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSizeChange(opt.id)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                  pageSize === opt.id
+                    ? 'border-[#c00000] bg-[#c00000] text-white shadow-sm'
+                    : 'border-red-300 bg-white text-[#c00000] hover:bg-red-100'
+                }`}
+              >
+                {opt.id}
+              </button>
+            ))}
+          </div>
+
+          <span className="text-[11px] font-semibold text-slate-600">
+            Selected: <strong className="text-slate-900">{selectedOpt.label}</strong> ({selectedOpt.previewHint})
+          </span>
+        </div>
+
         <iframe
-          title="BBQ A4 Bill Preview"
+          key={pageSize}
+          title={`BBQ ${pageSize} Bill Preview`}
           srcDoc={html}
-          className="h-[80vh] w-full border-0 bg-white"
+          className="h-[76vh] w-full border-0 bg-slate-100"
         />
       </div>
     </div>
