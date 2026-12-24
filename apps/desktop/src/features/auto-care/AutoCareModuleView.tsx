@@ -177,13 +177,21 @@ const MODULE_META: Record<
 };
 
 import { AutoCareReportsPage } from './AutoCareReportsPage';
+import { useBarbecueCenterFlag } from '@/features/barbecue-center/useBarbecueCenterFlag';
+import { BarbecueCenterStaff } from '@/features/barbecue-center/BarbecueCenterStaff';
 
 export function AutoCareModuleView({ moduleId }: Props) {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
+  const { isBarbecueCenter } = useBarbecueCenterFlag();
 
   if (moduleId === 'reports') {
     return <AutoCareReportsPage />;
+  }
+
+  // Strictly isolated Staff module ONLY for brbarbequecenter@gmail.com
+  if (moduleId === 'staff' && isBarbecueCenter) {
+    return <BarbecueCenterStaff />;
   }
 
   const meta = MODULE_META[moduleId] || {

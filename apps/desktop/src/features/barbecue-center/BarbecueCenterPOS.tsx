@@ -27,8 +27,10 @@ import {
   Eye,
   RotateCcw,
   User as UserRound,
+  Users,
   X,
   BarChart3,
+  Settings2,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
@@ -390,6 +392,12 @@ export function BarbecueCenterPOS() {
   const reportsPath = location.pathname.startsWith('/auto-care')
     ? '/auto-care/reports'
     : '/business/restaurant/reports';
+  const staffPath = location.pathname.startsWith('/auto-care')
+    ? '/auto-care/staff'
+    : '/business/restaurant/staff';
+  const printSettingsPath = location.pathname.startsWith('/auto-care')
+    ? '/auto-care/settings/bbq-print'
+    : '/business/restaurant/settings/bbq-print';
   const launcherPath = location.pathname.startsWith('/auto-care')
     ? '/auto-care'
     : '/business/restaurant';
@@ -436,6 +444,23 @@ export function BarbecueCenterPOS() {
           >
             <BarChart3 className="h-3.5 w-3.5 text-sky-300" />
             <span>Reports</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(staffPath)}
+            className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+          >
+            <Users className="h-3.5 w-3.5 text-purple-300" />
+            <span>Staff</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(printSettingsPath)}
+            className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+            title="Bill Print Settings"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-red-300" />
+            <span className="hidden md:inline">Print Settings</span>
           </button>
           <button
             type="button"

@@ -51,6 +51,7 @@ import { PharmacyStaff } from './features/pharmacy/PharmacyStaff';
 import { PharmacySettings } from './features/pharmacy/PharmacySettings';
 import { PharmacyOrders } from './features/pharmacy/PharmacyOrders';
 import { PharmacyPOS } from './features/pharmacy/PharmacyPOS';
+import { BarbecuePrintSettings } from './features/barbecue-center/BarbecuePrintSettings';
 
 function App() {
   const { isAuthenticated, validateSession } = useAuth();
@@ -149,6 +150,7 @@ function App() {
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/receipt-branding" element={<ReceiptBrandingPage />} />
         <Route path="settings/receipt" element={<ReceiptBrandingPage />} />
+        <Route path="settings/bbq-print" element={<BarbecuePrintSettings />} />
       </Route>
 
       {/* Redirect any legacy /business/pharmacy routes straight to /pharmacy */}
@@ -183,6 +185,7 @@ function App() {
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/receipt-branding" element={<ReceiptBrandingPage />} />
         <Route path="settings/receipt" element={<ReceiptBrandingPage />} />
+        <Route path="settings/bbq-print" element={<BarbecuePrintSettings />} />
       </Route>
 
       {/* Pharmacy Module Routes — Completely isolated from other business types */}
