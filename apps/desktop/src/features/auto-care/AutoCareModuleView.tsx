@@ -180,6 +180,7 @@ import { AutoCareReportsPage } from './AutoCareReportsPage';
 import { useBarbecueCenterFlag } from '@/features/barbecue-center/useBarbecueCenterFlag';
 import { BarbecueCenterStaff } from '@/features/barbecue-center/BarbecueCenterStaff';
 import { BarbecueCenterPayments } from '@/features/barbecue-center/BarbecueCenterPayments';
+import { BusinessVendorLedger } from '@/features/business-vendor-ledger/BusinessVendorLedger';
 
 export function AutoCareModuleView({ moduleId }: Props) {
   const navigate = useNavigate();
@@ -198,6 +199,11 @@ export function AutoCareModuleView({ moduleId }: Props) {
   // Strictly isolated Vendor Payments Ledger ONLY for brbarbequecenter@gmail.com
   if (moduleId === 'payments' && isBarbecueCenter) {
     return <BarbecueCenterPayments />;
+  }
+
+  // Isolated Account Ledger Statement ONLY for Business Model > Payments
+  if (moduleId === 'payments') {
+    return <BusinessVendorLedger />;
   }
 
   const meta = MODULE_META[moduleId] || {
