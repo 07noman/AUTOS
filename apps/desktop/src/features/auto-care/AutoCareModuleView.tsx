@@ -179,6 +179,7 @@ const MODULE_META: Record<
 import { AutoCareReportsPage } from './AutoCareReportsPage';
 import { useBarbecueCenterFlag } from '@/features/barbecue-center/useBarbecueCenterFlag';
 import { BarbecueCenterStaff } from '@/features/barbecue-center/BarbecueCenterStaff';
+import { BarbecueCenterPayments } from '@/features/barbecue-center/BarbecueCenterPayments';
 
 export function AutoCareModuleView({ moduleId }: Props) {
   const navigate = useNavigate();
@@ -192,6 +193,11 @@ export function AutoCareModuleView({ moduleId }: Props) {
   // Strictly isolated Staff module ONLY for brbarbequecenter@gmail.com
   if (moduleId === 'staff' && isBarbecueCenter) {
     return <BarbecueCenterStaff />;
+  }
+
+  // Strictly isolated Vendor Payments Ledger ONLY for brbarbequecenter@gmail.com
+  if (moduleId === 'payments' && isBarbecueCenter) {
+    return <BarbecueCenterPayments />;
   }
 
   const meta = MODULE_META[moduleId] || {

@@ -28,6 +28,7 @@ import {
   RotateCcw,
   User as UserRound,
   Users,
+  Wallet,
   X,
   BarChart3,
   Settings2,
@@ -395,6 +396,9 @@ export function BarbecueCenterPOS() {
   const staffPath = location.pathname.startsWith('/auto-care')
     ? '/auto-care/staff'
     : '/business/restaurant/staff';
+  const paymentsPath = location.pathname.startsWith('/auto-care')
+    ? '/auto-care/payments'
+    : '/business/restaurant/payments';
   const printSettingsPath = location.pathname.startsWith('/auto-care')
     ? '/auto-care/settings/bbq-print'
     : '/business/restaurant/settings/bbq-print';
@@ -452,6 +456,15 @@ export function BarbecueCenterPOS() {
           >
             <Users className="h-3.5 w-3.5 text-purple-300" />
             <span>Staff</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(paymentsPath)}
+            className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+            title="Vendor Payments Ledger"
+          >
+            <Wallet className="h-3.5 w-3.5 text-lime-300" />
+            <span>Payments</span>
           </button>
           <button
             type="button"
