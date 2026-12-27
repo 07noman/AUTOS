@@ -208,6 +208,9 @@ export interface PharmacySettingsConfig {
   receiptFooter: string;
   printerType: 'thermal_80mm' | 'thermal_58mm' | 'a4';
   autoPrintReceipt: boolean;
+  // Receipt Branding (optional, additive)
+  logoUrl?: string;
+  providerDetails?: string;
 }
 
 export const DEFAULT_SETTINGS: PharmacySettingsConfig = {
@@ -224,6 +227,8 @@ export const DEFAULT_SETTINGS: PharmacySettingsConfig = {
   receiptFooter: 'Thank you for your visit!\nMedicines cannot be refunded without original receipt.',
   printerType: 'thermal_80mm',
   autoPrintReceipt: true,
+  logoUrl: '',
+  providerDetails: 'Powered by GENX Cloud POS',
 };
 
 // ── Helpers & UUID Validation ────────────────────────────────────────────────
@@ -525,7 +530,49 @@ export function toPurchaseRow(p: Partial<PurchaseOrder>, businessId: string) {
   };
 }
 
+// Safe backward-compatible metadata marker for receipt branding when DB columns are not yet migrated
+const BRAND_META_PREFIX = '__BRAND:';
+
+function extractBrandingMeta(rawHeader: string | null | undefined): {
+  cleanHeader: string;
+  logoUrl?: string;
+  providerDetails?: string;
+} {
+  const text = String(rawHeader ?? '');
+  const idx = text.lastIndexOf(BRAND_META_PREFIX);
+  if (idx === -1) {
+    return { cleanHeader: text };
+  }
+  const cleanHeader = text.slice(0, idx).replace(/\n$/, '');
+  const jsonPart = text.slice(idx + BRAND_META_PREFIX.length).trim();
+  try {
+    const parsed = JSON.parse(jsonPart);
+    return {
+      cleanHeader,
+      logoUrl: typeof parsed.logoUrl === 'string' ? parsed.logoUrl : undefined,
+      providerDetails: typeof parsed.providerDetails === 'string' ? parsed.providerDetails : undefined,
+    };
+  } catch {
+    return { cleanHeader };
+  }
+}
+
+function embedBrandingMeta(
+  cleanHeader: string,
+  meta: { logoUrl?: string; providerDetails?: string }
+): string {
+  const base = String(cleanHeader || '').trimEnd();
+  const payload = JSON.stringify({
+    logoUrl: meta.logoUrl || '',
+    providerDetails: meta.providerDetails ?? DEFAULT_SETTINGS.providerDetails,
+  });
+  return base ? `${base}\n${BRAND_META_PREFIX}${payload}` : `${BRAND_META_PREFIX}${payload}`;
+}
+
 export function mapSettingsRow(r: any): PharmacySettingsConfig {
+  const { cleanHeader, logoUrl: metaLogo, providerDetails: metaProvider } = extractBrandingMeta(
+    r.receipt_header
+  );
   return {
     pharmacyName: String(r.pharmacy_name || DEFAULT_SETTINGS.pharmacyName),
     tagline: String(r.tagline || DEFAULT_SETTINGS.tagline),
@@ -536,15 +583,25 @@ export function mapSettingsRow(r: any): PharmacySettingsConfig {
     taxRegistrationNumber: String(r.tax_registration_number || ''),
     currency: String(r.currency || 'Rs.'),
     taxRatePercent: Number(r.tax_rate_percent || 0),
-    receiptHeader: String(r.receipt_header || DEFAULT_SETTINGS.receiptHeader),
-    receiptFooter: String(r.receipt_footer || DEFAULT_SETTINGS.receiptFooter),
+    receiptHeader: cleanHeader || DEFAULT_SETTINGS.receiptHeader,
+    receiptFooter: String(r.receipt_footer ?? DEFAULT_SETTINGS.receiptFooter),
     printerType: (r.printer_type || 'thermal_80mm') as PharmacySettingsConfig['printerType'],
     autoPrintReceipt: Boolean(r.auto_print_receipt ?? true),
+    logoUrl: r.logo_url !== undefined && r.logo_url !== null ? String(r.logo_url) : (metaLogo || ''),
+    providerDetails:
+      r.provider_details !== undefined && r.provider_details !== null
+        ? String(r.provider_details)
+        : (metaProvider !== undefined ? metaProvider : DEFAULT_SETTINGS.providerDetails),
   };
 }
 
-export function toSettingsRow(s: Partial<PharmacySettingsConfig>, businessId: string) {
-  return {
+export function toSettingsRow(
+  s: Partial<PharmacySettingsConfig>,
+  businessId: string,
+  includeBrandingColumns = true
+) {
+  const cleanHeader = extractBrandingMeta(s.receiptHeader ?? DEFAULT_SETTINGS.receiptHeader).cleanHeader;
+  const base: Record<string, any> = {
     business_id: businessId,
     pharmacy_name: s.pharmacyName ?? DEFAULT_SETTINGS.pharmacyName,
     tagline: s.tagline ?? DEFAULT_SETTINGS.tagline,
@@ -555,12 +612,24 @@ export function toSettingsRow(s: Partial<PharmacySettingsConfig>, businessId: st
     tax_registration_number: s.taxRegistrationNumber ?? null,
     currency: s.currency ?? 'Rs.',
     tax_rate_percent: Number(s.taxRatePercent ?? 0),
-    receipt_header: s.receiptHeader ?? DEFAULT_SETTINGS.receiptHeader,
+    receipt_header: includeBrandingColumns
+      ? cleanHeader
+      : embedBrandingMeta(cleanHeader, {
+          logoUrl: s.logoUrl,
+          providerDetails: s.providerDetails,
+        }),
     receipt_footer: s.receiptFooter ?? DEFAULT_SETTINGS.receiptFooter,
     printer_type: s.printerType ?? 'thermal_80mm',
     auto_print_receipt: Boolean(s.autoPrintReceipt ?? true),
     updated_at: new Date().toISOString(),
   };
+
+  if (includeBrandingColumns) {
+    base.logo_url = s.logoUrl || null;
+    base.provider_details = s.providerDetails ?? DEFAULT_SETTINGS.providerDetails;
+  }
+
+  return base;
 }
 
 export function mapDisposalRow(r: any): DisposalLog {
@@ -1587,14 +1656,36 @@ export const pharmacyDb = {
 
   async saveSettings(config: PharmacySettingsConfig): Promise<PharmacySettingsConfig> {
     const businessId = await getAuthBusinessId();
-    const payload = toSettingsRow(config, businessId);
+    const payload = toSettingsRow(config, businessId, true);
     const { data, error } = await supabase
       .from('pharmacy_settings')
       .upsert(payload, { onConflict: 'business_id' })
       .select()
       .single();
 
-    if (error) throw new Error(`Failed to save, check internet: ${error.message}`);
+    if (error) {
+      const msg = (error.message || '').toLowerCase();
+      // Graceful fallback when logo_url / provider_details columns are not yet added to DB
+      if (
+        msg.includes('logo_url') ||
+        msg.includes('provider_details') ||
+        msg.includes('schema cache') ||
+        msg.includes('column')
+      ) {
+        const fallbackPayload = toSettingsRow(config, businessId, false);
+        const retry = await supabase
+          .from('pharmacy_settings')
+          .upsert(fallbackPayload, { onConflict: 'business_id' })
+          .select()
+          .single();
+
+        if (retry.error) {
+          throw new Error(`Failed to save, check internet: ${retry.error.message}`);
+        }
+        return mapSettingsRow(retry.data);
+      }
+      throw new Error(`Failed to save, check internet: ${error.message}`);
+    }
     return mapSettingsRow(data);
   },
 };

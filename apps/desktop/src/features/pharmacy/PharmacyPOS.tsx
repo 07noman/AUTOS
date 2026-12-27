@@ -711,10 +711,12 @@ export function PharmacyPOS() {
             }}
             onPrint={async (orderArg, paymentArg) => {
               try {
-                const { printThermalReceipt } = await import("@/features/receipt/print-service");
+                const { printPharmacyThermalReceipt } = await import("./PharmacyReceiptPreview");
+                const latestSettings = await pharmacyDb.getSettings().catch(() => settings);
                 const rawItems = orderArg?.items || successData?.items || [];
                 const printItems = rawItems.map((it: any) => ({
                   name: it.name || "Medicine",
+                  unit: it.unit || it.unitName || undefined,
                   quantity: Number(it.quantity || 1),
                   price: Number(it.price || it.unitPrice || 0),
                   total: Number(it.total || (Number(it.price || it.unitPrice || 0) * Number(it.quantity || 1))),
@@ -724,13 +726,13 @@ export function PharmacyPOS() {
                 const custName = orderArg?.customer?.name || successData?.customerName;
                 const custPhone = orderArg?.customer?.phone || successData?.customerPhone;
 
-                await printThermalReceipt(
+                await printPharmacyThermalReceipt(
                   {
                     orderNumber: String(orderNum),
                     date: Date.now(),
                     cashierName: user?.name || user?.email || "Pharmacist",
-                    terminalName: "PHARM-01",
-                    customer: custName ? { name: custName, phone: custPhone } : undefined,
+                    customerName: custName || undefined,
+                    customerPhone: custPhone || undefined,
                     items: printItems,
                     subtotal: Number(orderArg?.subtotal ?? successData?.subtotal ?? subtotal),
                     discount: Number(orderArg?.discount ?? successData?.discount ?? discountAmount),
@@ -740,18 +742,25 @@ export function PharmacyPOS() {
                     paymentMethod: paymentArg?.method || successData?.method || "Cash",
                     amountPaid: Number(orderArg?.amountPaid ?? successData?.paidAmount ?? successData?.amount ?? 0),
                     change: Number(paymentArg?.change ?? successData?.change ?? 0),
-                    currency: settings?.currency || "PKR",
+                    currency: latestSettings?.currency || settings?.currency || "Rs.",
                   },
-                  {
-                    paperWidth: settings?.printerType === "thermal_58mm" ? "58mm" : "80mm",
-                    storeName: settings?.pharmacyName || "Pharmacy Store",
-                    storeAddress: settings?.address || "Medical Complex",
-                    storePhone: settings?.phone || "0300-0000000",
-                    headerText: settings?.receiptHeader || "Licensed Medical Store & Pharmacy",
-                    footerText: settings?.receiptFooter || "Get Well Soon! Medicines sold non-refundable without receipt.",
-                    showBarcode: true,
-                    showQrCode: true,
-                  } as any
+                  latestSettings || settings || {
+                    pharmacyName: "My Pharmacy",
+                    tagline: "",
+                    phone: "",
+                    email: "",
+                    address: "",
+                    drugLicenseNumber: "",
+                    taxRegistrationNumber: "",
+                    currency: "Rs.",
+                    taxRatePercent: 0,
+                    receiptHeader: "",
+                    receiptFooter: "",
+                    printerType: "thermal_80mm",
+                    autoPrintReceipt: true,
+                    logoUrl: "",
+                    providerDetails: "Powered by GENX Cloud POS",
+                  }
                 );
               } catch (err) {
                 console.error("Print failed, falling back to window.print():", err);
