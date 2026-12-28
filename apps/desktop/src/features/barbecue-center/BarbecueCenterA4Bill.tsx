@@ -445,8 +445,31 @@ function getSizeMetrics(
   };
 }
 
+export interface BarbecueEditHistoryEntry {
+  prevTotal: number;
+  prevAdvance: number;
+  prevConcession: number;
+  prevBaqaya: number;
+  newAdvance: number;
+  newConcession: number;
+  newBaqaya: number;
+  reason: string;
+  note?: string;
+  editedBy: string;
+  editedAt: number;
+}
+
+export type BarbecuePrintableOrder = BarbecueOrderPayload & {
+  concessionAmount?: number;
+  concessionReason?: string;
+  concessionNote?: string;
+  updatedBill?: boolean;
+  updatedAt?: number | string;
+  editHistory?: BarbecueEditHistoryEntry[];
+};
+
 function buildSingleBillBodyHtml(
-  order: BarbecueOrderPayload,
+  order: BarbecuePrintableOrder,
   settings: BarbecuePrintSettings,
   metrics: SizeMetrics,
   copyLabel?: string
@@ -513,7 +536,22 @@ function buildSingleBillBodyHtml(
 
   const totalAmount = Number(order.totalAmount ?? ev.totalAmount ?? 0);
   const advance = Number(order.advance ?? ev.advance ?? 0);
-  const baqayaJaat = Number(order.baqayaJaat ?? ev.baqayaJaat ?? totalAmount - advance);
+  const concessionAmount = Math.max(0, Number(order.concessionAmount ?? 0) || 0);
+  const baqayaJaat = Number(
+    (order.baqayaJaat ?? ev.baqayaJaat ?? totalAmount - advance - concessionAmount).toFixed(2)
+  );
+  const isUpdatedBill = Boolean(order.updatedBill || concessionAmount > 0);
+  const updatedAtFormatted = order.updatedAt
+    ? new Date(order.updatedAt).toLocaleString('en-PK', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '';
+  const concessionReason = (order.concessionReason || '').trim();
+  const concessionNote = (order.concessionNote || '').trim();
 
   const checkMark = (checked: boolean) =>
     checked ? '<span class="check-fill">✓</span>' : '';
@@ -525,10 +563,17 @@ function buildSingleBillBodyHtml(
 
   return `<div class="bill-sheet">
     ${
-      copyLabel || billOrderNo
+      copyLabel || billOrderNo || isUpdatedBill
         ? `<div class="bill-meta-strip">
-             <span class="meta-left">${billOrderNo ? `Bill: ${billOrderNo}` : ''}${billTime ? ` • ${escapeHtml(billTime)}` : ''}</span>
+             <span class="meta-left">${billOrderNo ? `Bill: ${billOrderNo}` : ''}${billTime ? ` • ${escapeHtml(billTime)}` : ''}${isUpdatedBill ? ` <span class="meta-updated-badge">Updated Bill</span>` : ''}</span>
              ${copyLabel ? `<span class="meta-copy">${escapeHtml(copyLabel)}</span>` : ''}
+           </div>`
+        : ''
+    }
+    ${
+      isUpdatedBill && (updatedAtFormatted || concessionReason || concessionNote)
+        ? `<div class="updated-info-strip">
+             <strong>Updated Bill</strong>${updatedAtFormatted ? ` • ${escapeHtml(updatedAtFormatted)}` : ''}${concessionReason ? ` • Reason: ${escapeHtml(concessionReason)}` : ''}${concessionNote ? ` • Note: ${escapeHtml(concessionNote)}` : ''}
            </div>`
         : ''
     }
@@ -627,8 +672,28 @@ function buildSingleBillBodyHtml(
       </tbody>
     </table>
 
-    <!-- BOTTOM 3-COLUMN SUMMARY TABLE -->
-    <table class="summary-table">
+    <!-- BOTTOM SUMMARY TABLE -->
+    ${
+      concessionAmount > 0
+        ? `<table class="summary-table summary-table-4">
+      <thead>
+        <tr>
+          <th>ٹوٹل رقم</th>
+          <th>ایڈوانس</th>
+          <th>رعایت / Concession</th>
+          <th>بقایا جات</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>${fmtAmount(totalAmount)}</td>
+          <td>${fmtAmount(advance)}</td>
+          <td>${fmtAmount(concessionAmount)}</td>
+          <td>${fmtAmount(baqayaJaat)}</td>
+        </tr>
+      </tbody>
+    </table>`
+        : `<table class="summary-table">
       <thead>
         <tr>
           <th>ٹوٹل رقم</th>
@@ -643,7 +708,8 @@ function buildSingleBillBodyHtml(
           <td>${fmtAmount(baqayaJaat)}</td>
         </tr>
       </tbody>
-    </table>
+    </table>`
+    }
 
     <!-- SIGNATURE SECTION -->
     <div class="signature-section">
@@ -668,7 +734,7 @@ function buildSingleBillBodyHtml(
  * Generates standalone self-contained HTML for printing in the selected page size & settings.
  */
 export function generateBarbecueCenterA4Html(
-  order: BarbecueOrderPayload,
+  order: BarbecuePrintableOrder,
   pageSizeOrSettings: BarbecueBillPageSize | BarbecuePrintSettings = 'A4'
 ): string {
   const settings: BarbecuePrintSettings =
@@ -804,6 +870,33 @@ export function generateBarbecueCenterA4Html(
       padding: 0 5px;
       font-size: ${metrics.isCompact ? '7.5px' : '9px'};
       color: #c00000;
+    }
+
+    .meta-updated-badge {
+      display: inline-block;
+      background: #c00000;
+      color: #ffffff;
+      border-radius: 3px;
+      padding: 0 5px;
+      margin-left: 5px;
+      font-size: ${metrics.isCompact ? '7.5px' : '9px'};
+      font-weight: 800;
+      letter-spacing: 0.2px;
+    }
+
+    .updated-info-strip {
+      direction: ltr;
+      text-align: center;
+      font-family: 'Arial', Helvetica, sans-serif;
+      font-size: ${metrics.isCompact ? '7.5px' : '9.5px'};
+      font-weight: 700;
+      color: #7b0000;
+      background: #fff5f5;
+      border: 1px dashed #c00000;
+      border-radius: 3px;
+      padding: 2px 6px;
+      margin-bottom: 3px;
+      line-height: 1.35;
     }
 
     /* ── Header (BR Logo Left + Title Right, safe from top cutting) ── */
@@ -1137,6 +1230,11 @@ export function generateBarbecueCenterA4Html(
       line-height: 1.55;
     }
 
+    table.summary-table.summary-table-4 th {
+      width: 25%;
+      font-size: ${metrics.isCompact ? '8px' : '13px'};
+    }
+
     table.summary-table td {
       height: ${metrics.summaryTdHeight};
       border: ${metrics.isCompact ? '1.2px' : '2px'} solid #c00000;
@@ -1246,7 +1344,7 @@ export function generateBarbecueCenterA4Html(
  * using the selected page size & print settings.
  */
 export function printBarbecueCenterA4Bill(
-  order: BarbecueOrderPayload,
+  order: BarbecuePrintableOrder,
   pageSizeOrSettings: BarbecueBillPageSize | BarbecuePrintSettings = getSavedBarbecuePrintSettings()
 ): void {
   const html = generateBarbecueCenterA4Html(order, pageSizeOrSettings);
@@ -1313,9 +1411,10 @@ export function printBarbecueCenterA4Bill(
  * Logo Size, Header Alignment, preview live, and print with zero cutting.
  */
 export const BarbecueCenterA4Preview: React.FC<{
-  order: BarbecueOrderPayload;
+  order: BarbecuePrintableOrder;
   onClose?: () => void;
-}> = ({ order, onClose }) => {
+  footerContent?: React.ReactNode;
+}> = ({ order, onClose, footerContent }) => {
   const [settings, setSettings] = useState<BarbecuePrintSettings>(() =>
     getSavedBarbecuePrintSettings()
   );
@@ -1472,11 +1571,12 @@ export const BarbecueCenterA4Preview: React.FC<{
         )}
 
         <iframe
-          key={`${settings.pageSize}-${settings.layout}-${settings.showLogo}-${settings.logoSize}-${settings.headerAlign}`}
+          key={`${settings.pageSize}-${settings.layout}-${settings.showLogo}-${settings.logoSize}-${settings.headerAlign}-${order.concessionAmount ?? 0}-${order.updatedAt ?? 0}-${order.advance}`}
           title={`BBQ ${settings.pageSize} Bill Preview`}
           srcDoc={html}
-          className="h-[74vh] w-full border-0 bg-slate-100"
+          className={`${footerContent ? 'h-[62vh]' : 'h-[74vh]'} w-full border-0 bg-slate-100`}
         />
+        {footerContent}
       </div>
     </div>
   );
